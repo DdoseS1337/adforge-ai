@@ -54,6 +54,8 @@ export const workspaces = pgTable('workspaces', {
   isDemo: boolean('is_demo').notNull().default(false),
   adCounter: integer('ad_counter').notNull().default(0),
   ideaCounter: integer('idea_counter').notNull().default(0),
+  /** Скільки студія може витратити за місяць. null: ліміту немає. */
+  studioLimitUsd: money('studio_limit_usd').default(10),
   /** Росте з кожною зміною даних: за ним відкриті сторінки бачать, що час оновитися. */
   revision: integer('revision').notNull().default(0),
   createdAt: createdAt(),
@@ -550,6 +552,31 @@ export const shots = pgTable(
     ),
     check('shots_verdict', sql`${t.verdict} in ('accepted', 'rejected')`),
     check('shots_done_has_file', sql`${t.status} <> 'done' or ${t.sha256} is not null`),
+  ],
+);
+
+/**
+ * Журнал витрат: рядок на кожен запуск ComfyUI, який щось коштував. Лише додається: файл можна
+ * видалити, а витрачене на нього лишається.
+ */
+export const spendings = pgTable(
+  'spendings',
+  {
+    id: id(),
+    workspaceId: workspaceId(),
+    /** Файл, заради якого запускали. Його вже може не бути, тому це не посилання. */
+    shotId: uuid('shot_id').notNull(),
+    /** Номер роботи в ComfyUI: за ним рядок звіряють із рахунком, і двічі він не запишеться. */
+    remoteId: text('remote_id').notNull(),
+    kind: text('kind').$type<ShotKind>().notNull(),
+    seconds: doublePrecision('seconds').notNull(),
+    /** У мільйонних долара. null, якщо ціну години не задано. */
+    costMicroUsd: integer('cost_micro_usd'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('spendings_workspace_id_remote').on(t.workspaceId, t.remoteId),
+    index('spendings_by_day').on(t.workspaceId, t.createdAt),
   ],
 );
 

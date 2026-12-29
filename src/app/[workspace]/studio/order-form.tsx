@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { orderScenesAction } from '@/app/actions';
 import { ideaCode } from '@/domain/codes';
-import { estimateLabel, FIRST_FORMATS, type FirstFormat, FORMATS } from '@/domain/studio';
+import { FIRST_FORMATS, type FirstFormat, FORMATS, type Prices, quote } from '@/domain/studio';
 import type { ProductCard } from '@/server/studio';
 import { Button, buttonClass, Chip } from '@/ui/controls';
 import { studioUrl } from '@/ui/urls';
@@ -21,17 +21,14 @@ export function OrderForm({
   products,
   scenes,
   idea,
-  engine,
-  seconds,
+  prices,
 }: {
   workspace: string;
   products: ProductCard[];
   scenes: [SceneChoice, ...SceneChoice[]];
   idea: { no: number; title: string; scene: string } | null;
   /** null: малювати ще нема чим. */
-  engine: { usdPerHour: number | null } | null;
-  /** Скільки секунд зазвичай іде на одну картинку. */
-  seconds: number;
+  prices: Prices | null;
 }) {
   const [productId, setProductId] = useState<string | null>(null);
   const [sceneKey, setSceneKey] = useState(scenes[0].key);
@@ -42,6 +39,7 @@ export function OrderForm({
   const product = products.find(({ id }) => id === productId) ?? products.at(-1) ?? null;
   const scene = scenes.find(({ key }) => key === sceneKey) ?? scenes[0];
   const files = formats.length * count;
+  const price = prices && quote(prices, 'scene', files);
   const obstacle = !product
     ? 'Почни з товару.'
     : !product.cutoutSha256
@@ -50,7 +48,7 @@ export function OrderForm({
         ? 'Впиши, як назвати товар моделі.'
         : files === 0
           ? 'Обери хоча б один формат.'
-          : !engine
+          : !price
             ? 'Малювати ще нема чим: підключи ComfyUI.'
             : null;
 
@@ -80,7 +78,7 @@ export function OrderForm({
           workspace={workspace}
           products={products}
           selected={product}
-          canCut={engine !== null}
+          canCut={prices !== null}
           onSelect={setProductId}
         />
         <Scenes
@@ -132,12 +130,10 @@ export function OrderForm({
           ))}
         </Choice>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-          <span className="text-muted">
-            {obstacle ?? estimateLabel(seconds * files, engine?.usdPerHour ?? null)}
-          </span>
+          <span className="text-muted">{obstacle ?? price?.text}</span>
           <Button
             tone="primary"
-            disabled={busy || obstacle !== null}
+            disabled={busy || obstacle !== null || !price?.fits}
             onClick={() =>
               order((batch) =>
                 orderScenesAction(workspace, {

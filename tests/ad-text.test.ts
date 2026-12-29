@@ -1,8 +1,8 @@
 import sharp from 'sharp';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { type AdText, FORMATS, type Format, LOOKS, type Look } from '@/domain/studio';
-import { layoutAd, READABLE, SIDE } from '@/server/ad-text';
-import { type Box, cutOut, maskInside } from '@/server/canvas';
+import { contrast, layoutAd, READABLE, SIDE } from '@/server/ad-text';
+import { type Backdrop, type Box, cutOut, maskInside, readBackdrop, show } from '@/server/canvas';
 import { UserError } from '@/server/errors';
 import { productPhoto } from './fake-comfy';
 
@@ -19,7 +19,7 @@ const cases = looks.flatMap((look) => formats.map((format) => ({ look, format })
 
 let cutout: Buffer;
 /** Найгірше тло для тексту: дрібні світлі й темні плями поруч. */
-const pictures = {} as Record<Format, Buffer>;
+const pictures = {} as Record<Format, Backdrop>;
 
 beforeAll(async () => {
   const photo = await productPhoto();
@@ -34,13 +34,16 @@ beforeAll(async () => {
           </pattern></defs>
           <rect width="100%" height="100%" fill="url(#p)"/></svg>`,
       );
-      pictures[format] = await sharp(cells).removeAlpha().png().toBuffer();
+      pictures[format] = await readBackdrop(await sharp(cells).png().toBuffer());
     }),
   );
 });
 
-const lay = (look: Look, format: Format, text: Partial<AdText> = {}) =>
-  layoutAd(pictures[format], cutout, format, { ...TEXT, ...text, look });
+async function lay(look: Look, format: Format, text: Partial<AdText> = {}) {
+  const picture = pictures[format];
+  const made = await layoutAd([picture], cutout, format, { ...TEXT, ...text, look });
+  return { ...made, image: await show(picture, made.layer) };
+}
 
 const overlap = (a: Box, b: Box) =>
   a.left < b.left + b.width &&
@@ -104,11 +107,63 @@ it('товар під текстом і тінню лишається тим с�
     height: product.height - 40,
   };
   const [before, after] = await Promise.all(
-    [pictures['4x5'], image].map((file) =>
+    [await show(pictures['4x5']), image].map((file) =>
       sharp(file).removeAlpha().extract(area).raw().toBuffer(),
     ),
   );
   expect(after?.equals(before ?? Buffer.alloc(0))).toBe(true);
+});
+
+describe('текст на ролику', () => {
+  const plain = (format: Format, value: number): Backdrop => {
+    const { width, height } = FORMATS[format];
+    return { data: Buffer.alloc(width * height * 3, value), width, height };
+  };
+
+  it.each(looks)('вигляд %s читається в кожному кадрі, хоч би як мінялося світло', async (look) => {
+    const frames = [30, 128, 235].map((value) => plain('4x5', value));
+    const {
+      layer,
+      boxes,
+      contrast: worst,
+    } = await layoutAd(frames, cutout, '4x5', {
+      ...TEXT,
+      look,
+    });
+    expect(worst).toBeGreaterThanOrEqual(READABLE);
+    const [head] = boxes;
+    if (!head) throw new Error('Заголовка немає');
+    for (const frame of frames) {
+      const { data } = await readBackdrop(await show(frame, layer));
+      // У рядках заголовка є і чисте тло, і суцільні літери: це найдальші один від одного кольори.
+      const greys = Array.from({ length: head.width * head.height }, (_, index) => {
+        const at = (head.top + Math.floor(index / head.width)) * frame.width;
+        const i = (at + head.left + (index % head.width)) * 3;
+        return [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0] as [number, number, number];
+      }).sort((a, b) => a[1] - b[1]);
+      const [dark, light] = [greys[0], greys.at(-1)];
+      expect(contrast(dark ?? [0, 0, 0], light ?? [0, 0, 0])).toBeGreaterThanOrEqual(READABLE);
+    }
+  });
+
+  it('коли камера наближається, над товаром більше вільного місця, а тінь лягає суцільно', async () => {
+    const frames = [pictures['4x5']];
+    const headline = 'Ґрунтовна їжа й гаряча кава у дорозі цілий день';
+    const [still, moving] = await Promise.all(
+      [false, true].map((moving) =>
+        layoutAd(frames, cutout, '4x5', { ...TEXT, headline, look: 'bold' }, { moving }),
+      ),
+    );
+    if (!still || !moving) throw new Error('Не зверстано');
+    const bottom = ({ boxes: [head] }: typeof still) => (head?.top ?? 0) + (head?.height ?? 0);
+    expect(moving.product.top - bottom(moving)).toBeGreaterThanOrEqual(1350 * 0.03 + 14);
+    const middle = ({ layer, product }: typeof still) =>
+      layer.data[
+        ((product.top + 30) * layer.width + product.left + Math.round(product.width / 2)) * 4 + 3
+      ] ?? 0;
+    expect(middle(still)).toBe(0);
+    expect(middle(moving)).toBeGreaterThan(0);
+  });
 });
 
 it('без бренду, ціни й кнопки лишається сам заголовок', async () => {

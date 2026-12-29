@@ -4,7 +4,7 @@ import { linkAccount } from '@/server/account';
 import { createAd, getAd, listAds, saveAnalysis } from '@/server/ads';
 import { listAccounts, setTarget } from '@/server/creatives';
 import { db, inWorkspace } from '@/server/db';
-import { ads, analyses, workspaces } from '@/server/schema';
+import { ads, analyses, spendings, workspaces } from '@/server/schema';
 import { newWorkspace, sampleAnalysis } from './helpers';
 
 /** Drizzle ховає причину всередині помилки запиту. */
@@ -48,6 +48,14 @@ describe('простори не бачать один одного', () => {
     expect(await failure(db.delete(workspaces))).toMatch(/permission denied/);
     const rewrite = inWorkspace(id, (tx) => tx.update(analyses).set({ author: 'хтось' }));
     expect(await failure(rewrite)).toMatch(/permission denied/);
+  });
+
+  it('журнал витрат лише доповнюється: витраченого не змінити й не стерти', async () => {
+    const { id } = await newWorkspace();
+    const rewrite = inWorkspace(id, (tx) => tx.update(spendings).set({ costMicroUsd: 0 }));
+    expect(await failure(rewrite)).toMatch(/permission denied/);
+    const erase = inWorkspace(id, (tx) => tx.delete(spendings));
+    expect(await failure(erase)).toMatch(/permission denied/);
   });
 
   it('кожна таблиця з даними простору закрита політикою й повідомляє про зміни', async () => {

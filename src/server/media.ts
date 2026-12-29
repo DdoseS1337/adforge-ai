@@ -69,6 +69,12 @@ function decode(bytes: Uint8Array) {
   return sharp(bytes, { limitInputPixels: 80_000_000 }).autoOrient();
 }
 
+const thumbnailOf = (image: Uint8Array) =>
+  decode(image)
+    .resize(640, 960, { fit: 'inside', withoutEnlargement: true })
+    .webp({ quality: 82 })
+    .toBuffer();
+
 async function storeImage(workspaceId: string, bytes: Uint8Array): Promise<StoredFile> {
   if (bytes.byteLength > MAX_IMAGE_BYTES) {
     throw new MediaError('Картинка більша за 25 МБ. Збережи меншу.');
@@ -85,10 +91,7 @@ async function storeImage(workspaceId: string, bytes: Uint8Array): Promise<Store
         .resize(PREVIEW_SIDE, PREVIEW_SIDE, { fit: 'fill' })
         .raw()
         .toBuffer(),
-      decode(bytes)
-        .resize(640, 960, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 82 })
-        .toBuffer(),
+      thumbnailOf(bytes),
     ]);
   } catch {
     throw new MediaError('Не вдалося прочитати картинку: файл пошкоджений або завеликий.');
@@ -132,6 +135,11 @@ export async function storeUpload(workspaceId: string, bytes: Uint8Array): Promi
     height: null,
     preview: null,
   };
+}
+
+/** Обкладинка ролика: кадр, за яким його впізнають серед інших файлів. */
+export async function storeCover(workspaceId: string, sha256: string, frame: Uint8Array) {
+  await store(location(workspaceId, sha256, THUMBNAIL), await thumbnailOf(frame));
 }
 
 /** Значки сайтів часто лежать у .ico, якого sharp не знає: беремо з нього найбільшу картинку. */

@@ -35,6 +35,7 @@ import {
   markReviewed,
   updateBrand,
 } from '@/server/brands';
+import { setStudioLimit } from '@/server/budget';
 import { jobOf, startJob, type Task } from '@/server/claude';
 import { setOwnTarget, setTarget } from '@/server/creatives';
 import { linkCrm, unlinkCrm } from '@/server/crm';
@@ -383,21 +384,31 @@ export async function unlinkCrmAction(slug: string) {
   });
 }
 
-function targetFrom(text: string): number | null {
+/** Порожнє поле означає, що суми немає. */
+function moneyFrom(text: string, name: string, least = 0.01): number | null {
   if (!text.trim()) return null;
-  const cost = parseMoney(z.string().max(40).parse(text));
-  if (cost === null) throw new UserError('Ціль це сума, наприклад 15 або 12,50.');
-  return cost;
+  const sum = parseMoney(z.string().max(40).parse(text));
+  if (sum === null || sum < least) {
+    throw new UserError(`${name} це сума, наприклад 15 або 12,50.`);
+  }
+  return sum;
 }
 
 export async function setTargetAction(slug: string, accountId: string, text: string) {
   return run(slug, (workspace) =>
-    setTarget(workspace.id, z.uuid().parse(accountId), targetFrom(text)),
+    setTarget(workspace.id, z.uuid().parse(accountId), moneyFrom(text, 'Ціль')),
   );
 }
 
 export async function setOwnTargetAction(slug: string, no: number, text: string) {
-  return run(slug, (workspace) => setOwnTarget(workspace.id, number.parse(no), targetFrom(text)));
+  return run(slug, (workspace) =>
+    setOwnTarget(workspace.id, number.parse(no), moneyFrom(text, 'Ціль')),
+  );
+}
+
+/** Нуль теж ліміт: студія не малюватиме нічого. */
+export async function setStudioLimitAction(slug: string, text: string) {
+  return run(slug, (workspace) => setStudioLimit(workspace.id, moneyFrom(text, 'Ліміт', 0)));
 }
 
 const productChanges = z

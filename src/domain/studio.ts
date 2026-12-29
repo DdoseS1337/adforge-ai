@@ -21,6 +21,9 @@ export type FirstFormat = (typeof FIRST_FORMATS)[number];
 export const SHOT_KINDS = ['cutout', 'scene', 'tall', 'clip', 'ad'] as const;
 export type ShotKind = (typeof SHOT_KINDS)[number];
 
+/** Ролик, із текстом чи без. */
+export const isVideo = ({ mime }: { mime: string | null }) => mime?.startsWith('video/') ?? false;
+
 export const SHOT_STATUSES = {
   waiting: 'У черзі',
   sending: 'Надсилається',
@@ -145,13 +148,14 @@ export const MAX_SHOTS_AT_ONCE = 12;
 
 /**
  * Скільки секунд працює сервер над одним файлом. Виміряно під час проби на RTX PRO 6000; щойно
- * в просторі є свої запуски, рахуємо за ними.
+ * в просторі є свої запуски, рахуємо за ними. Текст накладає сам застосунок.
  */
-export const TYPICAL_SECONDS: Record<Exclude<ShotKind, 'ad'>, number> = {
+export const TYPICAL_SECONDS: Record<ShotKind, number> = {
   cutout: 2,
   scene: 5,
   tall: 6,
   clip: 78,
+  ad: 0,
 };
 
 /** «8 с», «1 хв 20 с», «12 хв». */
@@ -168,17 +172,43 @@ export function durationLabel(seconds: number): string {
 export const costOf = (seconds: number, usdPerHour: number) =>
   Math.round((seconds * usdPerHour * 1_000_000) / 3600);
 
-/** «0,005 $», «0,08 $», «1,20 $»: дві значущі цифри, доки сума менша за цент. */
-export function costLabel(microUsd: number): string {
-  const usd = microUsd / 1_000_000;
-  const digits = usd >= 0.01 || usd === 0 ? 2 : 3;
+/** «0,005 $», «0,08 $», «1,20 $»: доки сума менша за цент, показуємо й десяті частки цента. */
+export function costLabel(microUsd: number, round = Math.round): string {
+  const digits = microUsd >= 10_000 || microUsd === 0 ? 2 : 3;
+  const usd = round((microUsd * 10 ** digits) / 1_000_000) / 10 ** digits;
   return `${usd.toFixed(digits).replace('.', ',')} $`;
 }
 
-/** «≈10 с, ≈0,01 $»: чого чекати від замовлення. Без ціни години кажемо лише про час. */
-export function estimateLabel(seconds: number, usdPerHour: number | null): string {
-  const time = `≈${durationLabel(seconds)}`;
-  return usdPerHour === null ? time : `${time}, ≈${costLabel(costOf(seconds, usdPerHour))}`;
+/** Залишок округлюємо вниз: обіцяти більше, ніж є, не можна. */
+export const leftLabel = (microUsd: number) => costLabel(Math.max(0, microUsd), Math.floor);
+
+/** За чим рахуємо замовлення. */
+export type Prices = {
+  /** Скільки секунд зазвичай іде на один файл кожного виду. */
+  seconds: Record<ShotKind, number>;
+  /** null: ціни години не задано, тож знаємо лише час. */
+  usdPerHour: number | null;
+  /** Скільки мільйонних долара лишилося до ліміту. null: ліміт не діє. */
+  left: number | null;
+};
+
+/** Скільки коштуватимуть такі файли, у мільйонних долара. */
+export const priceOf = ({ seconds, usdPerHour }: Prices, kinds: ShotKind[]) =>
+  kinds.reduce((sum, kind) => sum + costOf(seconds[kind], usdPerHour ?? 0), 0);
+
+/** Чому замовлення не вміщається в ліміт. null: вміщається. */
+export const overLimit = (cost: number, left: number | null): string | null =>
+  left === null || cost <= left
+    ? null
+    : `Не вміщається в ліміт: лишилося ${leftLabel(left)}, а треба ≈${costLabel(cost, Math.ceil)}.`;
+
+/** Що написати біля кнопки: «≈10 с, ≈0,01 $» або чому замовити не можна. */
+export function quote(prices: Prices, kind: ShotKind, files = 1): { text: string; fits: boolean } {
+  const cost = priceOf(prices, Array<ShotKind>(files).fill(kind));
+  const refusal = overLimit(cost, prices.left);
+  if (refusal) return { text: refusal, fits: false };
+  const time = `≈${durationLabel(prices.seconds[kind] * files)}`;
+  return { text: prices.usdPerHour === null ? time : `${time}, ≈${costLabel(cost)}`, fits: true };
 }
 
 const EXTENSIONS: Record<string, string> = {
@@ -188,22 +218,22 @@ const EXTENSIONS: Record<string, string> = {
   'video/mp4': 'mp4',
 };
 
-/**
- * Назва файла для рекламного кабінету: AF-0001_termokruzhka_4x5_1f3a.jpg. За кодом ідеї на
- * початку видно, з чого виросло оголошення, а хвіст відрізняє варіанти.
- */
-export function fileName(shot: {
+type Named = {
   ideaNo: number | null;
   product: string;
   format: Format | null;
-  mime: string;
   id: string;
-}): string {
-  const parts = [
-    shot.ideaNo === null ? null : latin(ideaCode(shot.ideaNo)).toUpperCase(),
-    latin(shot.product).slice(0, 40).replace(/-+$/, '') || 'tovar',
-    shot.format,
-    shot.id.slice(0, 4),
-  ];
-  return `${parts.filter(Boolean).join('_')}.${EXTENSIONS[shot.mime] ?? 'bin'}`;
+};
+
+/**
+ * Назва оголошення: AF-0001_termokruzhka_4x5_1f3a. За кодом ідеї на початку видно, з чого воно
+ * виросло, а хвіст відрізняє варіанти.
+ */
+export function adName({ ideaNo, product, format, id }: Named, tail = 4): string {
+  const code = ideaNo === null ? null : ideaCode(ideaNo);
+  return [code, latin(product, 40) || 'tovar', format, id.slice(0, tail)].filter(Boolean).join('_');
 }
+
+/** Файл зветься так само, як має зватися оголошення. */
+export const fileName = (shot: Named & { mime: string }, tail?: number) =>
+  `${adName(shot, tail)}.${EXTENSIONS[shot.mime] ?? 'bin'}`;

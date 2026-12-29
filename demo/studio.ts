@@ -8,6 +8,8 @@ import { listIdeas } from '@/server/ideas';
 import { storeUpload } from '@/server/media';
 import { ideas, type Shot, shots } from '@/server/schema';
 import { addProduct, listProducts, saveAd, updateProduct } from '@/server/studio';
+import { storeClip } from '@/server/studio-run';
+import { NoFfmpeg } from '@/server/video';
 import { DEMO } from './demo';
 
 const file = (name: string) => readFile(new URL(`./studio/${name}`, import.meta.url));
@@ -20,7 +22,7 @@ type Made = Pick<Shot, 'kind' | 'format' | 'recipe' | 'prompt' | 'seed'> &
 
 /**
  * Додає в демо студію: два вигадані товари, намальовані картинки, ролик і рекламу з текстом.
- * Повертає false, якщо товари там уже є.
+ * Повертає false, якщо товари там уже є. Без FFmpeg лишає все, крім ролика.
  */
 export async function addStudio(workspaceId: string): Promise<boolean> {
   if ((await listProducts(workspaceId)).length > 0) return false;
@@ -30,10 +32,15 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
   /** Кладе готовий файл так, ніби його щойно забрали з ComfyUI. */
   const put = async (productId: string, ideaId: string | null, made: Made, minutesAgo: number) => {
     const { file: name, ...shot } = made;
-    const image = name.endsWith('.mp4')
-      ? { ...(await storeUpload(workspaceId, await file(name))), width: 720, height: 1280 }
-      : await storeUpload(workspaceId, await file(name));
-    const { sha256, mime, bytes, width, height } = image;
+    const drawn = await file(name);
+    const { sha256, mime, bytes, width, height } =
+      shot.kind === 'clip'
+        ? await storeClip(workspaceId, drawn, {
+            format: shot.format ?? '4x5',
+            origin: 'drawn',
+            held: null,
+          })
+        : await storeUpload(workspaceId, drawn);
     return inWorkspace(workspaceId, async (tx) => {
       const [row] = await tx
         .insert(shots)
@@ -99,7 +106,7 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
     { ...forest, format: '4x5', seed: 22, file: 'mug-4x5.webp', verdict: 'accepted' },
     32,
   );
-  const tall = await put(
+  await put(
     cup,
     ideaId,
     {
@@ -115,21 +122,28 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
     },
     20,
   );
-  await put(
-    cup,
-    ideaId,
-    {
-      kind: 'clip',
-      format: '9x16',
-      recipe: { scene: SCENES.forest, camera: 'still' },
-      prompt: clipPrompt(mug.phrase, SCENES.forest, 'still'),
-      seconds: 78,
-      seed: 24,
-      file: 'mug-clip.mp4',
-      parentId: tall,
-    },
-    12,
-  );
   await saveAd(workspaceId, { batch: 'demo', parentId: picture, text: mug.text });
+  try {
+    const clip = await put(
+      cup,
+      ideaId,
+      {
+        kind: 'clip',
+        format: '4x5',
+        recipe: { scene: SCENES.forest, camera: 'moving' },
+        prompt: clipPrompt(mug.phrase, SCENES.forest, 'moving'),
+        seconds: 45,
+        seed: 24,
+        file: 'mug-clip.mp4',
+        parentId: picture,
+        verdict: 'accepted',
+      },
+      12,
+    );
+    await saveAd(workspaceId, { batch: 'demo-clip', parentId: clip, text: mug.clipText });
+  } catch (error) {
+    if (!(error instanceof NoFfmpeg)) throw error;
+    console.warn(error.message);
+  }
   return true;
 }

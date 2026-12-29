@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dropBroken, listShots, retryShots, stopShots } from '@/server/studio';
 import { pace, resumeStudio, studioIdle } from '@/server/studio-run';
-import { startFakeComfy } from './fake-comfy';
-import { change, comfy, rowsOf, studio, withComfy } from './studio-kit';
+import { change, comfy, loseComfy, rowsOf, studio, withComfy } from './studio-kit';
 
 withComfy();
 
@@ -35,9 +34,7 @@ describe('коли щось іде не так', () => {
 
   it('вимкнений сервер спиняє всю чергу одразу, а не по черзі', async () => {
     const { id, order } = await studio();
-    const off = await startFakeComfy();
-    await off.close();
-    process.env.COMFY_BASE_URL = off.url;
+    await loseComfy();
     await order({ formats: ['4x5', '1x1'], count: 2 });
     await studioIdle(id);
     const rows = await rowsOf(id);
@@ -133,12 +130,11 @@ describe('коли щось іде не так', () => {
     comfy.finish = () => null;
     await order({ formats: ['1x1'], count: 3 });
     await expect.poll(() => comfy.jobs.length).toBe(2);
-    const off = await startFakeComfy();
-    await off.close();
-    process.env.COMFY_BASE_URL = off.url;
+    await loseComfy();
     await stopShots(id);
     await studioIdle(id);
     const rows = await rowsOf(id);
+    // Третя ще чекала в нашій черзі, тож про неї сервер і не знав.
     expect(rows.map(({ status }) => status).sort()).toEqual(['canceled', 'unknown', 'unknown']);
     expect(rows.find(({ status }) => status === 'unknown')?.error).toContain('не відповів');
 
@@ -152,5 +148,19 @@ describe('коли щось іде не так', () => {
     expect(comfy.jobs).toHaveLength(2);
     const after = (await rowsOf(id)).map(({ status }) => status);
     expect(after.sort()).toEqual(['canceled', 'done', 'done']);
+  });
+
+  it('не губить і тієї роботи, яка під час «Зупинити» саме летіла до сервера', async () => {
+    const { id, order } = await studio();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    comfy.reply = () => promise;
+    comfy.finish = () => null;
+    await order({ formats: ['1x1'] });
+    await expect.poll(() => comfy.jobs.length).toBe(1);
+    await stopShots(id);
+    await loseComfy();
+    resolve();
+    await studioIdle(id);
+    expect(await rowsOf(id)).toMatchObject([{ status: 'unknown', remoteId: comfy.jobs[0]?.id }]);
   });
 });

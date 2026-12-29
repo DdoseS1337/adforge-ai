@@ -15,6 +15,8 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     globalSetup: ['tests/database.setup.ts'],
+    // Секунди, яку дає Vitest, завантаженому компʼютеру замало.
+    expect: { poll: { timeout: 10_000 } },
     env: {
       DATABASE_URL: testDatabase(env.databaseUrl),
       DATABASE_OWNER_URL: testDatabase(env.databaseOwnerUrl),

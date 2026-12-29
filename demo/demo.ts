@@ -589,6 +589,13 @@ export const DEMO = {
         price: '890 ₴',
         button: 'Обрати колір',
       } satisfies AdText,
+      clipText: {
+        look: 'bold',
+        brand: 'Лісова Кружка',
+        headline: 'Залили о 8:00. Перевірили о 18:00.',
+        price: '890 ₴',
+        button: 'Подивитися замір',
+      } satisfies AdText,
     },
     bottle: {
       name: 'Скляна пляшка',

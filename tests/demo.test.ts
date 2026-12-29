@@ -13,6 +13,7 @@ import { DEMO } from '../demo/demo';
 import { addOrders, addResults } from '../demo/results';
 import { addStudio } from '../demo/studio';
 import { newWorkspace, sampleIdea } from './helpers';
+import { SLOW } from './studio-kit';
 
 const ago = (days: number | undefined) => (days === undefined ? null : addDays(today(), -days));
 
@@ -89,28 +90,34 @@ describe('Вигадані результати в демо', () => {
   });
 });
 
-it('студія в демо показує всі свої кроки, а вдруге не додається', async () => {
-  const { id } = await newWorkspace('Демо студії');
-  const idea = sampleIdea({ title: DEMO.studio.mug.idea });
-  const ideaNo = await createIdea(id, idea, { adNos: [], author: 'claude' });
-  expect(await addStudio(id)).toBe(true);
-  expect(await addStudio(id)).toBe(false);
+it(
+  'студія в демо показує всі свої кроки, а вдруге не додається',
+  async () => {
+    const { id } = await newWorkspace('Демо студії');
+    const idea = sampleIdea({ title: DEMO.studio.mug.idea });
+    const ideaNo = await createIdea(id, idea, { adNos: [], author: 'claude' });
+    expect(await addStudio(id)).toBe(true);
+    expect(await addStudio(id)).toBe(false);
 
-  expect(await listProducts(id)).toMatchObject([
-    { name: 'Скляна пляшка', seeThrough: true },
-    { name: 'Термокружка «Бір»', seeThrough: false },
-  ]);
-  const files = await listShots(id);
-  const shown = files.map(({ kind, format, verdict, idea: from }) =>
-    [kind, format, verdict, from?.no ?? null].join(' '),
-  );
-  expect(shown).toEqual([
-    `ad 4x5 accepted ${ideaNo}`,
-    `clip 9x16  ${ideaNo}`,
-    `tall 9x16 accepted ${ideaNo}`,
-    `scene 4x5 accepted ${ideaNo}`,
-    `scene 1x1  ${ideaNo}`,
-    'scene 4x5  ',
-    'scene 1x1 rejected ',
-  ]);
-});
+    expect(await listProducts(id)).toMatchObject([
+      { name: 'Скляна пляшка', seeThrough: true },
+      { name: 'Термокружка «Бір»', seeThrough: false },
+    ]);
+    const files = await listShots(id);
+    const shown = files.map(({ kind, format, verdict, idea: from }) =>
+      [kind, format, verdict, from?.no ?? null].join(' '),
+    );
+    expect(shown).toEqual([
+      `ad 4x5 accepted ${ideaNo}`,
+      `ad 4x5 accepted ${ideaNo}`,
+      `clip 4x5 accepted ${ideaNo}`,
+      `tall 9x16 accepted ${ideaNo}`,
+      `scene 4x5 accepted ${ideaNo}`,
+      `scene 1x1  ${ideaNo}`,
+      'scene 4x5  ',
+      'scene 1x1 rejected ',
+    ]);
+    expect(files.slice(0, 2).map(({ mime }) => mime)).toEqual(['video/mp4', 'image/jpeg']);
+  },
+  SLOW,
+);

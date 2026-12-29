@@ -30,12 +30,14 @@ import {
   type Camera,
   costLabel,
   durationLabel,
-  estimateLabel,
   FORMATS,
+  isVideo,
+  type Prices,
+  quote,
   REJECT_REASONS,
   type RejectReason,
 } from '@/domain/studio';
-import type { Measured, ShotCard } from '@/server/studio';
+import type { ShotCard } from '@/server/studio';
 import { Confirm } from '@/ui/confirm';
 import { Button, buttonClass } from '@/ui/controls';
 import { Block, Fact, Panel, type PanelLinks } from '@/ui/panel';
@@ -46,7 +48,7 @@ import { ClipStage, Compare, PictureStage } from './stage';
 import { TextForm } from './text-form';
 
 /** Файл того самого родоводу: з чого зроблено або що з нього вийшло. */
-type Relative = Pick<ShotCard, 'id' | 'kind' | 'format' | 'parentId'> & { name: string };
+type Relative = Pick<ShotCard, 'id'> & { name: string };
 
 /** Один файл студії: подивитися, вирішити й зробити з нього наступний. */
 export function ShotPanel({
@@ -57,8 +59,7 @@ export function ShotPanel({
   made,
   links,
   nextUndecided,
-  engine,
-  seconds,
+  prices,
   startText,
 }: {
   workspace: string;
@@ -72,8 +73,8 @@ export function ShotPanel({
   links: PanelLinks;
   /** Куди перейти, коли з цим файлом вирішено. */
   nextUndecided: string | null;
-  engine: { usdPerHour: number | null } | null;
-  seconds: Measured['seconds'];
+  /** null: малювати ще нема чим. */
+  prices: Prices | null;
   startText: AdText;
 }) {
   const { kind, format, verdict, recipe } = shot;
@@ -82,15 +83,21 @@ export function ShotPanel({
   const [watched, setWatched] = useState(false);
   const open = (href: string) => router.replace(href, { scroll: false });
   const address = (id: string) => studioUrl(workspace, { idea: ideaNo, shot: id });
-  const pictureId = kind === 'ad' ? shot.parentId : shot.id;
+  /** На що кладемо текст: інший напис починаємо знову з файла без тексту. */
+  const cleanId = kind === 'ad' ? shot.parentId : shot.id;
+  const video = isVideo(shot);
 
   const heading = <span className="truncate font-medium">{shot.product.name}</span>;
-  if (writing && pictureId) {
+  if (writing && cleanId) {
     return (
-      <Panel label="Текст на картинці" heading={heading} links={links}>
+      <Panel
+        label={video ? 'Текст на ролику' : 'Текст на картинці'}
+        heading={heading}
+        links={links}
+      >
         <TextForm
           workspace={workspace}
-          picture={{ id: pictureId, format }}
+          clean={{ id: cleanId, format, video }}
           start={startText}
           onClose={() => setWriting(false)}
           onSaved={(id) => {
@@ -104,7 +111,7 @@ export function ShotPanel({
 
   return (
     <Panel label="Файл студії" heading={heading} links={links}>
-      {kind === 'clip' ? (
+      {video ? (
         <ClipStage workspace={workspace} shot={shot} onWatched={() => setWatched(true)} />
       ) : (
         <PictureStage workspace={workspace} shot={shot} />
@@ -114,27 +121,19 @@ export function ShotPanel({
         <Decision
           workspace={workspace}
           shot={shot}
-          ready={kind !== 'clip' || watched}
+          ready={!video || watched}
           onDecided={() => nextUndecided && open(nextUndecided)}
         />
         {verdict === 'accepted' ? (
           <NextSteps
             workspace={workspace}
             shot={shot}
-            engine={engine}
-            seconds={seconds}
+            prices={prices}
             onWrite={() => setWriting(true)}
           />
         ) : (
-          engine &&
-          kind !== 'ad' &&
-          kind !== 'cutout' && (
-            <Repeat
-              workspace={workspace}
-              id={shot.id}
-              price={estimateLabel(seconds[kind], engine.usdPerHour)}
-            />
-          )
+          prices &&
+          kind !== 'ad' && <Repeat workspace={workspace} id={shot.id} price={quote(prices, kind)} />
         )}
       </div>
 
@@ -153,10 +152,7 @@ export function ShotPanel({
                     >
                       <span className="block h-24 overflow-hidden rounded-[3px] bg-raised ring-1 ring-line group-hover:ring-ink">
                         <img
-                          src={shotUrl(
-                            workspace,
-                            (item.kind === 'clip' && item.parentId) || item.id,
-                          )}
+                          src={shotUrl(workspace, item.id)}
                           alt=""
                           className="size-full object-contain"
                         />
@@ -354,20 +350,19 @@ function Menu({
 function NextSteps({
   workspace,
   shot,
-  engine,
-  seconds,
+  prices,
   onWrite,
 }: {
   workspace: string;
   shot: ShotCard;
-  engine: { usdPerHour: number | null } | null;
-  seconds: Measured['seconds'];
+  prices: Prices | null;
   onWrite: () => void;
 }) {
   const { order, busy } = useOrder();
   const { id: parentId, kind, format } = shot;
   const picture = kind === 'scene' || kind === 'tall';
-  const price = (value: number) => estimateLabel(value, engine?.usdPerHour ?? null);
+  const tall = prices && kind === 'scene' && format === '4x5' && quote(prices, 'tall');
+  const clip = prices && picture && format !== '1x1' && quote(prices, 'clip');
   const animate = (camera: Camera) =>
     order((batch) => orderClipAction(workspace, { batch, parentId, count: 1, camera }));
 
@@ -377,24 +372,22 @@ function NextSteps({
         <a
           href={shotUrl(workspace, parentId, 'download')}
           download
-          className={buttonClass({ tone: kind === 'ad' || kind === 'clip' ? 'primary' : 'plain' })}
+          className={buttonClass({ tone: kind === 'ad' ? 'primary' : 'plain' })}
         >
           <Download aria-hidden />
           Завантажити
         </a>
-        {(picture || kind === 'ad') && (
-          <Button tone={picture ? 'primary' : 'plain'} onClick={onWrite}>
-            <Type aria-hidden />
-            {picture ? 'Додати текст' : 'Інший текст'}
-          </Button>
-        )}
+        <Button tone={kind === 'ad' ? 'plain' : 'primary'} onClick={onWrite}>
+          <Type aria-hidden />
+          {kind === 'ad' ? 'Інший текст' : 'Додати текст'}
+        </Button>
       </div>
-      {picture && engine && (
+      {(tall || clip) && (
         <div className="flex flex-wrap items-center gap-2">
-          {kind === 'scene' && format === '4x5' && (
-            <Step note={price(seconds.tall)}>
+          {tall && (
+            <Step note={tall.text}>
               <Button
-                disabled={busy}
+                disabled={busy || !tall.fits}
                 onClick={() =>
                   order((batch) => orderTallAction(workspace, { batch, parentId, count: 1 }))
                 }
@@ -404,12 +397,12 @@ function NextSteps({
               </Button>
             </Step>
           )}
-          {format !== '1x1' && (
-            <Step note={price(seconds.clip)}>
+          {clip && (
+            <Step note={clip.text}>
               <Menu
                 label="Оживити"
                 icon={Film}
-                disabled={busy}
+                disabled={busy || !clip.fits}
                 items={(Object.keys(CAMERAS) as Camera[]).map((camera) => ({
                   key: camera,
                   ...CAMERAS[camera],
@@ -433,15 +426,23 @@ function Step({ note, children }: { note: string; children: ReactNode }) {
   );
 }
 
-function Repeat({ workspace, id, price }: { workspace: string; id: string; price: string }) {
+function Repeat({
+  workspace,
+  id,
+  price,
+}: {
+  workspace: string;
+  id: string;
+  price: ReturnType<typeof quote>;
+}) {
   const { order, busy } = useOrder();
   return (
     <div className="mt-2 -ml-2">
-      <Step note={price}>
+      <Step note={price.text}>
         <Button
           tone="quiet"
           compact
-          disabled={busy}
+          disabled={busy || !price.fits}
           onClick={() => order((batch) => repeatShotAction(workspace, id, batch))}
         >
           <RotateCw aria-hidden />

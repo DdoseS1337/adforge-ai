@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import type { GraphNodes } from '@/server/graphs';
+import { ffmpeg, inFolder } from '@/server/video';
 
 /**
  * Вдає сервер ComfyUI: та сама API v2, якою говорить SDK, але замість моделі проста заливка.
@@ -19,9 +22,10 @@ export type FakeJob = {
   image: Buffer;
   resultNode: string;
   status: 'running' | 'succeeded' | 'failed' | 'canceled' | 'expired';
-  /** Прийшла, коли сервер був зайнятий іншою. */
+  /** Чекає, доки сервер домалює попередні. */
   queued: boolean;
   error?: { code: string; message: string; category?: string };
+  drawing?: Promise<{ bytes: Buffer; type: string }>;
   file?: { bytes: Buffer; type: string };
 };
 
@@ -33,6 +37,8 @@ export type FakeComfy = {
   jobs: FakeJob[];
   /** Черга дивних відповідей на запуск. Порожня черга означає, що сервер поводиться нормально. */
   submits: ('lost' | 'dropped' | 'full')[];
+  /** Робота вже запустилася, а відповідь про це ще летить до застосунку. */
+  reply: () => Promise<void>;
   /** Чим закінчиться робота. null: ще малюється. */
   finish: (job: FakeJob) => 'done' | { code: string; message: string; category?: string } | null;
   draw: Draw;
@@ -71,6 +77,29 @@ export const fakeVideo = (text = 'spruce forest') =>
     box('mdat', Buffer.from('кадри', 'utf8')),
   ]);
 
+/** Нерухомий ролик, схожий на справжній: 16 кадрів на секунду, менший за рекламу, граф усередині. */
+export const makeClip = (
+  picture: Buffer,
+  { width = 720, height = 1280, frames = 81 } = {},
+): Promise<Buffer> =>
+  inFolder(async (folder) => {
+    const [from, to] = [path.join(folder, 'picture.png'), path.join(folder, 'clip.mp4')];
+    await writeFile(from, picture);
+    await ffmpeg([
+      ...['-loop', '1', '-framerate', '16', '-i', from, '-frames:v', String(frames)],
+      ...['-vf', `scale=${width}:${height}:out_color_matrix=bt709:out_range=tv,format=yuv420p`],
+      ...['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12'],
+      ...['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'],
+      ...['-metadata', 'comment={"prompt":"spruce forest"}', to],
+    ]);
+    return readFile(to);
+  });
+
+/** Колір, яким вигадана модель заливає все, що їй дозволили малювати. */
+export const PAINT = { r: 125, g: 154, b: 134 };
+const paint = (width: number, height: number) =>
+  sharp({ create: { width, height, channels: 3, background: PAINT } });
+
 /** Маска: усе, що помітно відрізняється від кута фото. */
 async function maskOf(photo: Buffer): Promise<Buffer> {
   const { data, info } = await sharp(photo)
@@ -88,13 +117,16 @@ async function maskOf(photo: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
-export const drawPlainly: Draw = async ({ kind, image }) => {
+export const drawPlainly: Draw = async ({ kind, image, inputs }) => {
   if (kind === 'cutout') return { bytes: await maskOf(image), type: 'image/png' };
-  if (kind === 'clip') return { bytes: fakeVideo(), type: 'video/mp4' };
+  if (kind === 'clip') {
+    // Товар тут навмисно зник: видно, чи поверне його на місце застосунок.
+    const size = { width: Number(inputs.width), height: Number(inputs.height) };
+    const picture = await paint(size.width, size.height).png().toBuffer();
+    return { bytes: await makeClip(picture, size), type: 'video/mp4' };
+  }
   const { width, height } = await sharp(image).metadata();
-  const picture = await sharp({
-    create: { width, height, channels: 3, background: '#7d9a86' },
-  })
+  const picture = await paint(width, height)
     .composite([{ input: image }])
     .png({ compressionLevel: 1 })
     .toBuffer();
@@ -109,6 +141,7 @@ export async function startFakeComfy(port = 0): Promise<FakeComfy> {
   const comfy: Omit<FakeComfy, 'url' | 'close'> = {
     jobs: [],
     submits: [],
+    reply: async () => {},
     finish: () => 'done',
     draw: drawPlainly,
   };
@@ -119,11 +152,16 @@ export async function startFakeComfy(port = 0): Promise<FakeComfy> {
     return id;
   };
 
+  /** Сервер малює по черзі, навіть коли про попередню роботу ніхто не питає. */
   async function advance(job: FakeJob) {
-    if (job.status !== 'running') return;
+    const before = comfy.jobs[comfy.jobs.indexOf(job) - 1];
+    if (before) await advance(before);
+    if (!before || before.status === 'succeeded' || before.status === 'failed') job.queued = false;
+    if (job.status !== 'running' || job.queued) return;
     const end = comfy.finish(job);
     if (end === 'done') {
-      job.file = await comfy.draw(job);
+      job.drawing ??= comfy.draw(job);
+      job.file = await job.drawing;
       job.status = 'succeeded';
     } else if (end) {
       job.error = end;
@@ -133,7 +171,7 @@ export async function startFakeComfy(port = 0): Promise<FakeComfy> {
 
   const describe = (job: FakeJob) => ({
     id: job.id,
-    status: job.status,
+    status: job.status === 'running' && job.queued ? 'queued' : job.status,
     created_at: NOW,
     // Офіційний проксі цих двох значень теж не заповнює.
     started_at: null,
@@ -234,6 +272,7 @@ export async function startFakeComfy(port = 0): Promise<FakeComfy> {
       comfy.jobs.push(job);
       // Робота запустилася, а відповідь про це до застосунку не дійшла.
       if (odd === 'lost') return request.socket.destroy();
+      await comfy.reply();
       return json(201, { ...describe(job), status: 'queued' });
     }
 

@@ -3,34 +3,46 @@
 import { type ComponentProps, useEffect, useRef } from 'react';
 import { Input, Textarea } from './controls';
 
-type Shared = { value: string; onSave: (value: string) => void };
+type Shared = {
+  value: string;
+  /** Каже, чи вийшло зберегти. */
+  onSave: (value: string) => Promise<boolean>;
+};
 
 const PAUSE_MS = 1000;
 
-/**
- * Поле, яке зберігає себе, коли з нього виходять. Нове значення із сервера підставляємо,
- * лише поки людина в цьому полі не пише.
- */
+/** Поки людина пише в полі, його не чіпаємо. */
+function show(field: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
+  if (field && document.activeElement !== field) field.value = value;
+}
+
+/** Поле, яке зберігає себе, коли з нього виходять, і показує нове значення із сервера. */
 function useSavedValue<T extends HTMLInputElement | HTMLTextAreaElement>({
   value,
   onSave,
-}: Shared) {
+  undo = false,
+}: Shared & { /** Чи повертати попереднє, якщо зберегти не вийшло. */ undo?: boolean }) {
   const field = useRef<T>(null);
   const saved = useRef(value);
   useEffect(() => {
     saved.current = value;
-    if (field.current && document.activeElement !== field.current) field.current.value = value;
+    show(field.current, value);
   }, [value]);
-  const save = () => {
+  const save = async () => {
     const next = field.current?.value.trim();
     if (next === undefined || next === saved.current) return;
     saved.current = next;
-    onSave(next);
+    if ((await onSave(next)) || saved.current !== next) return;
+    saved.current = value;
+    if (undo) show(field.current, value);
   };
   return { save, field: { ref: field, defaultValue: value, onBlur: save } };
 }
 
-/** Довгий текст зберігаємо ще й після паузи: вкладку можуть закрити, не вийшовши з поля. */
+/**
+ * Довгий текст зберігаємо ще й після паузи: вкладку можуть закрити, не вийшовши з поля. Якщо
+ * зберегти не вийшло, він лишається в полі, щоб не писати його вдруге.
+ */
 export function EditableText({
   value,
   onSave,
@@ -50,12 +62,13 @@ export function EditableText({
   );
 }
 
+/** Коротке поле після відмови показує те, що діє насправді. */
 export function EditableLine({
   value,
   onSave,
   ...props
 }: Shared & Omit<ComponentProps<'input'>, 'value' | 'onBlur' | 'ref'>) {
-  const { field } = useSavedValue<HTMLInputElement>({ value, onSave });
+  const { field } = useSavedValue<HTMLInputElement>({ value, onSave, undo: true });
   return (
     <Input
       {...props}

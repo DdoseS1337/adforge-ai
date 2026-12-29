@@ -5,7 +5,8 @@ import { and, asc, eq, getTableColumns, inArray } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import sharp from 'sharp';
 import { clipPrompt, scenePrompt, tallPrompt } from '@/domain/scenes';
-import { costOf, FORMATS, type Format, OPEN_STATUSES, type ShotStatus } from '@/domain/studio';
+import { FORMATS, type Format, OPEN_STATUSES, type ShotStatus } from '@/domain/studio';
+import { recordRun } from './budget';
 import {
   type Canvas,
   cutOut,
@@ -16,13 +17,13 @@ import {
   looksCut,
   placeProduct,
   readMask,
+  show,
   stretchTall,
   toPng,
 } from './canvas';
 import {
   AlreadySent,
   type ComfyOrder,
-  engineOf,
   type JobState,
   LostAnswer,
   NotSent,
@@ -32,10 +33,12 @@ import {
   Unreachable,
 } from './comfy';
 import { inWorkspace } from './db';
+import { UserError } from './errors';
 import { type GraphName, graphVersion } from './graphs';
-import { filePath, type StoredFile, storeUpload } from './media';
-import { signImage, signVideo } from './provenance';
+import { filePath, type StoredFile, storeCover, storeUpload } from './media';
+import { type Origin, signImage, signVideo } from './provenance';
 import { type Product, products, type Shot, shots } from './schema';
+import { finishClip, framesOf, requireFfmpeg } from './video';
 
 /**
  * Черга студії. Усе важливе лежить у таблиці shots, а цей цикл лише веде рядки від «у черзі» до
@@ -58,6 +61,15 @@ export const CLIP_SIZES: Partial<Record<Format, [number, number]>> = {
   '4x5': [720, 896],
   '9x16': [720, 1280],
 };
+/** Стільки секунд просить граф ролика. */
+const CLIP_SECONDS = 5;
+
+/**
+ * Власний сервер не каже, скільки тривала робота, тож міряємо самі: від миті, коли вона ще точно
+ * не почалася. Після довгої тиші (компʼютер спав, звʼязок зник) міряти вже нема від чого.
+ */
+type Clock = { from: number; heard: number };
+const SILENCE_MS = 60_000;
 
 type Task = { shot: Shot; product: Product; parent: Shot | null };
 
@@ -126,13 +138,12 @@ async function move(
 }
 
 async function work(workspaceId: string) {
-  /** Коли побачили, що робота почалася: власний сервер її тривалості не каже. */
-  const started = new Map<string, number>();
+  const clocks = new Map<string, Clock>();
   for (;;) {
     const tasks = await openTasks(workspaceId);
     if (tasks.length === 0) return;
     const running = tasks.filter(({ shot }) => shot.status === 'running');
-    await Promise.all(running.map((task) => watch(workspaceId, task, started)));
+    await Promise.all(running.map((task) => watch(workspaceId, task, clocks)));
     const free = Math.max(0, AHEAD - running.length);
     // Готове звіряємо з вирізаним товаром, тож доки він вирізається, його картинки чекають.
     const cutting = new Set(
@@ -143,15 +154,29 @@ async function work(workspaceId: string) {
       .filter(({ shot }) => shot.status !== 'running')
       .filter(({ shot }) => shot.kind === 'cutout' || !cutting.has(shot.productId))
       .slice(0, free);
-    for (const task of next) await send(workspaceId, task);
+    for (const task of next) await send(workspaceId, task, clocks);
     await sleep(pace.askMs);
   }
+}
+
+/** Скільки секунд триває робота. null: не знаємо, коли вона почалася. */
+export function timeOf(clocks: Map<string, Clock>, id: string, queued: boolean): number | null {
+  const now = Date.now();
+  const clock = clocks.get(id);
+  if (queued) clocks.set(id, { from: now, heard: now });
+  if (queued || !clock) return null;
+  if (now - clock.heard > SILENCE_MS) {
+    clocks.delete(id);
+    return null;
+  }
+  clock.heard = now;
+  return (now - clock.from) / 1000;
 }
 
 const LOST =
   'Відповідь ComfyUI загубилася: робота могла запуститися. Перевір чергу на сервері, перш ніж повторювати.';
 
-async function send(workspaceId: string, task: Task) {
+async function send(workspaceId: string, task: Task, clocks: Map<string, Clock>) {
   const { shot } = task;
   const sends = shot.sends + 1;
   const finish = (status: ShotStatus, error: string) =>
@@ -161,10 +186,11 @@ async function send(workspaceId: string, task: Task) {
   try {
     order = await orderOf(task);
   } catch (error) {
-    console.error(error);
+    const known = error instanceof UserError;
+    if (!known) console.error(error);
     await move(workspaceId, shot.id, ['waiting', 'sending'], {
       status: 'failed',
-      error: 'Не вдалося підготувати картинку для моделі.',
+      error: known ? error.message : 'Не вдалося підготувати картинку для моделі.',
     });
     return;
   }
@@ -177,15 +203,15 @@ async function send(workspaceId: string, task: Task) {
   if (!claimed) return;
 
   try {
-    const remoteId = await sendJob(order, shot.key);
+    const sent = { remoteId: await sendJob(order, shot.key), sentAt: new Date() };
     const started = await move(workspaceId, shot.id, ['sending'], {
       status: 'running',
-      remoteId,
-      sentAt: new Date(),
       error: null,
+      ...sent,
     });
+    timeOf(clocks, shot.id, true);
     // Доки робота йшла до ComfyUI, її тут уже зупинили.
-    if (!started) await stopJob(remoteId).catch(() => {});
+    if (!started) await halt({ ...shot, ...sent });
   } catch (error) {
     if (error instanceof LostAnswer && sends < 2) return;
     // Невдалий повтор не скасовує першої спроби: вона могла дійти.
@@ -203,6 +229,27 @@ async function send(workspaceId: string, task: Task) {
   }
 }
 
+/** Спиняє в ComfyUI роботу, яку в нас уже скасовано. */
+export async function halt(shot: Shot) {
+  const { id, workspaceId, remoteId, sentAt } = shot;
+  // Номера ще немає: робота саме надсилається, і спинить її той, хто надсилає.
+  if (!remoteId) return;
+  const begun = await stopJob(remoteId).catch(() => null);
+  if (begun === false) return;
+  await inWorkspace(workspaceId, async (tx) => {
+    if (begun) {
+      await recordRun(tx, shot, null);
+      return;
+    }
+    // Чи спинилася робота, невідомо: людина спитає про неї ще раз або прибере.
+    const error = 'ComfyUI не відповів, тож робота могла й не зупинитися.';
+    await tx
+      .update(shots)
+      .set({ status: 'unknown', error, remoteId, sentAt })
+      .where(eq(shots.id, id));
+  });
+}
+
 /** Сервер вимкнено: решта черги чекала б його марно, тож кажемо про це одразу. */
 async function failWaiting(workspaceId: string, error: string) {
   await inWorkspace(workspaceId, (tx) =>
@@ -210,35 +257,31 @@ async function failWaiting(workspaceId: string, error: string) {
   );
 }
 
-async function watch(workspaceId: string, task: Task, started: Map<string, number>) {
-  const { shot } = task;
-  const fail = (error: string) =>
-    move(workspaceId, shot.id, ['running'], { status: 'failed', error });
+const GONE = 'ComfyUI про цю роботу вже не знає: сервер перезапустили або файл стерто.';
 
+async function watch(workspaceId: string, task: Task, clocks: Map<string, Clock>) {
+  const { shot } = task;
   let state: JobState | null = null;
   try {
     state = await readJob(graphOf(shot), shot.remoteId ?? '');
   } catch {
     // Звʼязок міг зникнути на хвилину, а робота триває: питаємо далі.
   }
-  if (state?.status === 'failed') return fail(state.error);
-  if (state?.status === 'canceled') {
-    return move(workspaceId, shot.id, ['running'], { status: 'canceled' });
-  }
+  const measured = state && timeOf(clocks, shot.id, state.status === 'queued');
   if (state?.status === 'done') {
-    const from = started.get(shot.id) ?? shot.sentAt?.getTime() ?? Date.now();
-    const seconds = state.seconds ?? (Date.now() - from) / 1000;
-    try {
-      const { file, cutout } = await receive(workspaceId, task, state.file);
-      return await save(workspaceId, shot, file, seconds, cutout);
-    } catch (error) {
-      if (!(error instanceof BadResult)) console.error(error);
-      return fail(
-        error instanceof BadResult ? error.message : 'Файл від ComfyUI не вдалося прочитати.',
-      );
-    }
+    const end = await ending(workspaceId, task, state.file);
+    return finish(workspaceId, shot, state.seconds ?? measured, end);
   }
-  if (state?.status === 'running' && !started.has(shot.id)) started.set(shot.id, Date.now());
+  if (state?.status === 'failed') {
+    const { seconds, error } = state;
+    return finish(workspaceId, shot, seconds ?? measured, { status: 'failed', error });
+  }
+  if (state?.status === 'canceled') {
+    return finish(workspaceId, shot, state.seconds ?? measured, { status: 'canceled' });
+  }
+  if (state?.status === 'gone') {
+    return move(workspaceId, shot.id, ['running'], { status: 'failed', error: GONE });
+  }
   if (Date.now() - (shot.sentAt?.getTime() ?? 0) > pace.giveUpMs) {
     return move(workspaceId, shot.id, ['running'], {
       status: 'unknown',
@@ -247,34 +290,32 @@ async function watch(workspaceId: string, task: Task, started: Map<string, numbe
   }
 }
 
-async function save(
-  workspaceId: string,
-  shot: Shot,
-  file: Omit<StoredFile, 'preview'>,
-  seconds: number,
-  cutout: boolean,
-) {
-  const usdPerHour = engineOf()?.usdPerHour ?? null;
+type Ending = Partial<Shot> & { status: ShotStatus };
+
+/** Готова робота закінчується файлом або причиною, чому він не підійшов. */
+async function ending(workspaceId: string, task: Task, result: Uint8Array): Promise<Ending> {
+  try {
+    const { sha256, mime, bytes, width, height } = await receive(workspaceId, task, result);
+    return { status: 'done', error: null, sha256, mime, bytes, width, height };
+  } catch (error) {
+    if (error instanceof UserError) return { status: 'failed', error: error.message };
+    console.error(error);
+    return { status: 'failed', error: 'Файл від ComfyUI не вдалося прочитати.' };
+  }
+}
+
+/** Новий стан файла й запис у журнал витрат зберігаються лише разом. */
+async function finish(workspaceId: string, shot: Shot, measured: number | null, end: Ending) {
   await inWorkspace(workspaceId, async (tx) => {
-    const { sha256, mime, bytes, width, height } = file;
+    const run = await recordRun(tx, shot, measured);
     await tx
       .update(shots)
-      .set({
-        status: 'done',
-        error: null,
-        sha256,
-        mime,
-        bytes,
-        width,
-        height,
-        seconds,
-        costMicroUsd: usdPerHour === null ? null : costOf(seconds, usdPerHour),
-      })
+      .set(end.status === 'done' ? { ...end, ...run } : end)
       .where(and(eq(shots.id, shot.id), eq(shots.status, 'running')));
-    if (cutout) {
+    if (shot.kind === 'cutout' && end.sha256) {
       await tx
         .update(products)
-        .set({ cutoutSha256: sha256 })
+        .set({ cutoutSha256: end.sha256 })
         .where(eq(products.id, shot.productId));
     }
   });
@@ -285,9 +326,10 @@ const read = (workspaceId: string, sha256: string | null | undefined) => {
   return readFile(filePath(workspaceId, sha256, 'original'));
 };
 
-/** Чи лишається товар справжніми пікселями з фото. */
-const keepsProduct = ({ shot, product }: Task) =>
-  !product.seeThrough && shot.recipe.camera !== 'moving';
+/** Чи лишається товар справжніми пікселями з фото, чи його разом зі сценою малює модель. */
+export const originOf = ({ recipe }: Shot, { seeThrough }: Product): Origin =>
+  seeThrough || recipe.camera === 'moving' ? 'drawn' : 'mixed';
+const keepsProduct = ({ shot, product }: Task) => originOf(shot, product) === 'mixed';
 
 /** Картинка, яку побачить модель, разом з тим, чого їй не можна чіпати. */
 async function canvasOf(task: Task): Promise<Canvas> {
@@ -314,6 +356,8 @@ async function orderOf(task: Task): Promise<ComfyOrder> {
 
   const { scene, camera = 'still' } = shot.recipe;
   if (!scene || !shot.format) throw new Error('У замовленні немає сцени або формату');
+  // Без FFmpeg ролик не доробити: краще дізнатися про це, доки за нього не заплачено.
+  if (shot.kind === 'clip') await requireFfmpeg();
   const image = await toPng(await canvasOf(task));
   const { seed } = shot;
   if (shot.kind === 'clip') {
@@ -334,48 +378,63 @@ async function orderOf(task: Task): Promise<ComfyOrder> {
   };
 }
 
-/** Результат прийшов, але такий, що показувати його не варто. Текст бачить людина. */
-class BadResult extends Error {}
-
 /** Перевіряє готовий файл, прибирає з нього граф і кладе в наше сховище. */
 async function receive(
   workspaceId: string,
   task: Task,
   result: Uint8Array,
-): Promise<{ file: Omit<StoredFile, 'preview'>; cutout: boolean }> {
+): Promise<Omit<StoredFile, 'preview'>> {
   const { shot, product, parent } = task;
   if (shot.kind === 'cutout') {
     const photo = await read(workspaceId, product.photoSha256);
     const mask = await readMask(result);
     if (!looksCut(mask)) {
-      throw new BadResult(
+      throw new UserError(
         'Модель не відділила товар від тла. Спробуй фото на рівному тлі або PNG без тла.',
       );
     }
-    return { file: await storeUpload(workspaceId, await cutOut(photo, mask)), cutout: true };
+    return storeUpload(workspaceId, await cutOut(photo, mask));
   }
 
-  const origin = keepsProduct(task) ? 'mixed' : 'drawn';
+  const origin = originOf(shot, product);
+  const format = shot.format ?? '4x5';
   if (shot.kind === 'clip') {
-    const file = await storeUpload(workspaceId, signVideo(result, origin));
-    if (file.kind !== 'video') throw new BadResult('ComfyUI віддав не ролик.');
-    const [width, height] = CLIP_SIZES[shot.format ?? '4x5'] ?? [null, null];
-    return { file: { ...file, width, height }, cutout: false };
+    const held = keepsProduct(task) ? await canvasOf(task) : null;
+    return storeClip(workspaceId, result, { format, origin, held });
   }
 
   if (!(await isUntouched(await canvasOf(task), result))) {
-    throw new BadResult('Товар на картинці не збігся з фото, тож її не прийнято.');
+    throw new UserError('Товар на картинці не збігся з фото, тож її не прийнято.');
   }
   const picture =
     shot.kind === 'tall'
       ? await evenSeams(result, await read(workspaceId, parent?.sha256))
       : result;
   const file = await storeUpload(workspaceId, await signImage(picture, origin, 'png'));
-  const { width, height } = FORMATS[shot.format ?? '4x5'];
+  const { width, height } = FORMATS[format];
   if (file.width !== width || file.height !== height) {
-    throw new BadResult('ComfyUI віддав картинку іншого розміру.');
+    throw new UserError('ComfyUI віддав картинку іншого розміру.');
   }
-  return { file, cutout: false };
+  return file;
+}
+
+/** Доробляє ролик моделі й кладе в сховище разом з обкладинкою. */
+export async function storeClip(
+  workspaceId: string,
+  result: Uint8Array,
+  /** held: прийнята картинка, з якої на кожен кадр повертаємо справжній товар. */
+  { format, origin, held }: { format: Format; origin: Origin; held: Canvas | null },
+): Promise<StoredFile> {
+  const { video, seconds } = await finishClip(result, format, held);
+  if (Math.abs(seconds - CLIP_SECONDS) > 0.5) {
+    const actual = seconds.toFixed(1).replace('.', ',');
+    throw new UserError(`Ролик вийшов на ${actual} с замість ${CLIP_SECONDS}.`);
+  }
+  const file = await storeUpload(workspaceId, signVideo(video, origin));
+  const [first] = await framesOf(video, format);
+  if (first) await storeCover(workspaceId, file.sha256, await show(first));
+  const { width, height } = FORMATS[format];
+  return { ...file, width, height };
 }
 
 /** Новий ключ потрібен кожному новому запуску: старий ComfyUI міг уже використати. */

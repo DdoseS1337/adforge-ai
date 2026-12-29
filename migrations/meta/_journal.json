@@ -43,6 +43,13 @@
       "when": 1798547043553,
       "tag": "0005_studio",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798557303525,
+      "tag": "0006_budget",
+      "breakpoints": true
     }
   ]
 }

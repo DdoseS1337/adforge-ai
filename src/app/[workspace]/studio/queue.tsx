@@ -25,7 +25,7 @@ export function Progress({
       <LoaderCircle aria-hidden className="size-4 shrink-0 animate-spin text-accent" />
       <p role="status" className="mr-auto">
         {count > 0 ? `Малюю ${filesLabel(count)}.` : 'Вирізаю тло товару.'}{' '}
-        <span className="text-muted">Лишилося {estimate}. Сторінку можна закрити.</span>
+        <span className="text-muted">Лишилося ≈{estimate}. Сторінку можна закрити.</span>
       </p>
       <Button compact disabled={busy} onClick={() => run(() => stopShotsAction(workspace))}>
         <CircleStop aria-hidden />

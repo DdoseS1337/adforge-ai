@@ -10,6 +10,10 @@ export const shotUrl = (
   size: 'small' | 'full' | 'download' = 'small',
 ) => `/api/${workspace}/shot/${id}${size === 'full' ? '' : `?${size}`}`;
 
+/** Прийняті файли одним архівом: однієї ідеї, без ідеї або всі. */
+export const packUrl = (workspace: string, idea: number | 'none' | 'all') =>
+  `/api/${workspace}/pack?idea=${idea}`;
+
 /** Фото товару або його вирізаний вигляд за відбитком файла. */
 export const productUrl = (workspace: string, sha256: string, size: 'small' | 'full' = 'small') =>
   `/api/${workspace}/product/${sha256}${size === 'small' ? '?small' : ''}`;

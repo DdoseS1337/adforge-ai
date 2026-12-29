@@ -1,0 +1,110 @@
+import type { IdeaInput } from './analysis';
+import { ideaCode } from './codes';
+import { latin } from './slug';
+import { type AdText, adName, FORMATS, type Format, fileName, isVideo } from './studio';
+import { dateLabel, type IsoDate } from './time';
+
+/** Прийнятий файл студії, готовий стати в рекламний кабінет. */
+export type LaunchFile = {
+  id: string;
+  /** Напис на ньому. null, якщо кадр чистий. */
+  text: AdText | null;
+  format: Format;
+  mime: string;
+  product: string;
+  idea: LaunchIdea | null;
+};
+export type LaunchIdea = Pick<IdeaInput, 'title' | 'hookText' | 'offer' | 'cta'> & { no: number };
+
+export const NOTES = 'Тексти й мітки.txt';
+const CLEAN = 'Без тексту';
+
+/**
+ * Мітки для кабінету, у якому їх ще немає. За номером оголошення замовлення з CRM знаходить саме
+ * його, хоч би скільки разів оголошення перейменували.
+ */
+const LINK_TAGS = [
+  [
+    'Meta, поле URL parameters',
+    'utm_source=facebook&utm_medium=cpc&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}',
+  ],
+  [
+    'Google Ads, поле Final URL suffix',
+    'utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_term={adgroupid}&utm_content={creative}',
+  ],
+  [
+    'Google Ads для Performance Max, те саме поле',
+    'utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_content={assetgroupid}',
+  ],
+] as const;
+
+/** Що й під якою назвою лежить в архіві. Шляхи йдуть у тому самому порядку, що й файли. */
+export function launchPlan(files: LaunchFile[], date: IsoDate): { paths: string[]; notes: string } {
+  const paths = pathsOf(files);
+  const listed = files.map((file, index) => ({ file, path: paths[index] ?? '' }));
+  const groups = [...Map.groupBy(listed, ({ file }) => file.idea?.no ?? null).values()];
+  const notes = [
+    [`Реклама для запуску, ${dateLabel(date)}`],
+    [
+      '1. Назви оголошення так само, як файл, лише без .jpg чи .mp4. Код AF-… на початку не прибирай: за ним видно, з якої ідеї воно виросло.',
+      '2. Перевір мітки в посиланні. Вони внизу цього файла.',
+      '3. Файли зроблено за допомогою ШІ, і позначка про це записана в кожному. Meta читає її сама, а в Google Ads і TikTok для цього є окреме поле.',
+    ],
+    ...groups.flatMap((group) => [
+      ideaLines(group[0]?.file.idea ?? null),
+      ...group.map(({ file, path }) => [path, `    ${fileAbout(file)}`]),
+    ]),
+    ['МІТКИ ДЛЯ ПОСИЛАННЯ'],
+    [
+      'За мітками видно, яке оголошення привело замовлення. Якщо в кабінеті вони вже є, скопіюй їх із чинного оголошення й нічого не міняй: за ними рахує твоя аналітика. Якщо міток ще немає, постав ці.',
+    ],
+    ...LINK_TAGS.map(([place, tags]) => [`${place}:`, tags]),
+  ];
+  // Без позначки на початку TextEdit на Mac показав би українські літери кракозябрами.
+  return {
+    paths,
+    notes: `\ufeff${notes.map((lines) => lines.join('\r\n')).join('\r\n\r\n')}\r\n`,
+  };
+}
+
+/**
+ * Файли з текстом лежать зверху, чисті кадри в теці. Два варіанти зрідка мають однаковий хвіст
+ * назви, тоді він довшає: інакше під час розпакування один затер би інший.
+ */
+function pathsOf(files: LaunchFile[]): string[] {
+  const named = files.map((file) => ({ ...file, ideaNo: file.idea?.no ?? null }));
+  const alike = Map.groupBy(named, (file) => adName(file));
+  return named.map((file) => {
+    const name = fileName(file, alike.get(adName(file))?.length === 1 ? undefined : 8);
+    return file.text ? name : `${CLEAN}/${name}`;
+  });
+}
+
+function ideaLines(idea: LaunchIdea | null): string[] {
+  if (!idea) return ['БЕЗ ІДЕЇ'];
+  const lines: [string, string][] = [
+    ['Головний текст', idea.hookText],
+    ['Пропозиція', idea.offer],
+    ['Заклик', idea.cta],
+  ];
+  return [
+    `${ideaCode(idea.no)} ${idea.title}`,
+    ...lines.filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`),
+  ];
+}
+
+function fileAbout({ text, format, ...file }: LaunchFile): string {
+  const about = `${isVideo(file) ? 'Ролик' : 'Картинка'} ${FORMATS[format].label}`;
+  if (!text) return `${about}, без тексту`;
+  return `${about}, напис: ${[text.headline, text.price, text.button].filter(Boolean).join(' / ')}`;
+}
+
+/** Назва архіву: AF-0002_zamir-na-balkoni_2026-12-29.zip, а без ідеї назва простору. */
+export function packName(
+  workspace: string,
+  idea: Pick<LaunchIdea, 'no' | 'title'> | null,
+  date: IsoDate,
+): string {
+  const parts = idea ? [ideaCode(idea.no), latin(idea.title, 40)] : [workspace];
+  return `${[...parts, date].filter(Boolean).join('_')}.zip`;
+}

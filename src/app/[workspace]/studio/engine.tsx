@@ -1,11 +1,10 @@
 import { TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { costLabel } from '@/domain/studio';
 import { type Engine, isAlive } from '@/server/comfy';
 import { CopyButton } from '@/ui/copy-button';
 
-/** Хто малює і скільки вже витрачено. Власний сервер питаємо, чи він увімкнений. */
-export async function EngineNote({ engine, spent }: { engine: Engine; spent: number }) {
+/** Хто малює. Власний сервер питаємо, чи він увімкнений. */
+export async function EngineNote({ engine }: { engine: Engine }) {
   if (!(await isAlive(engine))) {
     return (
       <p className="mt-1 flex max-w-2xl items-start gap-1.5">
@@ -26,12 +25,11 @@ export async function EngineNote({ engine, spent }: { engine: Engine; spent: num
           Малює твій сервер <span className="code text-ink">{engine.host}</span>.
         </>
       )}
-      {spent > 0 && ` За 30 днів витрачено ${costLabel(spent)}.`}
     </p>
   );
 }
 
-/** Ціна години потрібна, щоб біля кожного файла стояло, скільки він коштував. */
+/** За ціною години рахуємо, скільки коштує кожен файл і чи не вийшли витрати за ліміт. */
 const CLOUD_SETTINGS = 'COMFY_API_KEY=\nCOMFY_USD_PER_HOUR=3,49';
 /** Порт сервера приходить на цей компʼютер через SSH, тому адреса місцева й ключа не треба. */
 const SERVER_SETTINGS = 'COMFY_BASE_URL=http://127.0.0.1:8189\nCOMFY_USD_PER_HOUR=1,08';
@@ -43,7 +41,8 @@ export function ConnectEngine() {
       <h2 className="font-semibold">Щоб малювати, підключи ComfyUI</h2>
       <p className="mt-1 text-muted">
         Моделям потрібна потужна відеокарта. Є два шляхи, у коді вони відрізняються лише рядками у
-        файлі <span className="code text-ink">.env</span>. Після зміни перезапусти застосунок.
+        файлі <span className="code text-ink">.env</span>. Після зміни перезапусти застосунок. За
+        ціною години студія рахує витрати й не малює понад ліміт: на початку це 10 $ на 30 днів.
       </p>
       <div className="mt-4 grid gap-x-8 gap-y-5 @2xl:grid-cols-2">
         <Way title="Сервер на годину" price="близько 1 $ за годину" settings={SERVER_SETTINGS}>

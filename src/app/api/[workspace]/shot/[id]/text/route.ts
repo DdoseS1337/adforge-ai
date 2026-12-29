@@ -18,7 +18,7 @@ export async function POST(
   const text = adTextSchema.safeParse(await request.json().catch(() => null));
   if (!text.success) return refuse(text.error.issues[0]?.message ?? 'Перевір текст.');
   try {
-    const { image } = await previewAd(workspace.id, id, text.data);
+    const image = await previewAd(workspace.id, id, text.data);
     const picture = await sharp(image).webp({ quality: 88 }).toBuffer();
     return new Response(new Uint8Array(picture), {
       headers: { 'content-type': 'image/webp', 'cache-control': 'no-store' },

@@ -26,11 +26,19 @@ export function withComfy() {
     process.env.COMFY_BASE_URL = comfy.url;
     process.env.COMFY_API_KEY = 'test';
     process.env.COMFY_USD_PER_HOUR = '3,6';
+    comfy.reply = async () => {};
     comfy.finish = () => 'done';
     comfy.draw = drawPlainly;
     comfy.submits.length = 0;
     comfy.jobs.length = 0;
   });
+}
+
+/** Відтепер застосунок стукає до сервера, якого вже немає. */
+export async function loseComfy() {
+  const off = await startFakeComfy();
+  await off.close();
+  process.env.COMFY_BASE_URL = off.url;
 }
 
 /** Простір із товаром, який уже вирізано: фото додано без тла. */

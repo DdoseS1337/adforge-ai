@@ -33,17 +33,19 @@ const LETTERS: Record<string, string> = {
   я: 'ia',
 };
 
-/** «Лісова Кружка» → «lisova-kruzhka». */
-export function latin(text: string): string {
+/** «Лісова Кружка» → «lisova-kruzhka». Довше за max обрізає. */
+export function latin(text: string, max = Number.POSITIVE_INFINITY): string {
   return [...text.toLowerCase()]
     .map((letter) => LETTERS[letter] ?? letter)
     .join('')
     .normalize('NFKD')
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^-/, '')
+    .slice(0, max)
+    .replace(/-$/, '');
 }
 
 /** Адреса простору за його назвою. */
 export function slugify(name: string): string {
-  return latin(name).slice(0, 40).replace(/-+$/, '') || 'prostir';
+  return latin(name, 40) || 'prostir';
 }

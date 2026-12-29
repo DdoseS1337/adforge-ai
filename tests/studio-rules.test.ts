@@ -6,10 +6,12 @@ import {
   costLabel,
   costOf,
   durationLabel,
-  estimateLabel,
   fileName,
+  type Prices,
   phraseSchema,
+  quote,
   sceneSchema,
+  TYPICAL_SECONDS,
   typeset,
 } from '@/domain/studio';
 
@@ -106,10 +108,23 @@ describe('час і гроші', () => {
     expect(costLabel(0)).toBe('0,00 $');
   });
 
+  const prices: Prices = { seconds: TYPICAL_SECONDS, usdPerHour: 3.49, left: null };
+
   it('перед замовленням каже, чого чекати, а без ціни години мовчить про гроші', () => {
-    expect(estimateLabel(10, 3.49)).toBe('≈10 с, ≈0,010 $');
-    expect(estimateLabel(78, 1.08)).toBe('≈1 хв 20 с, ≈0,02 $');
-    expect(estimateLabel(78, null)).toBe('≈1 хв 20 с');
+    expect(quote(prices, 'scene', 2)).toEqual({ text: '≈10 с, ≈0,010 $', fits: true });
+    expect(quote({ ...prices, usdPerHour: 1.08 }, 'clip').text).toBe('≈1 хв 20 с, ≈0,02 $');
+    expect(quote({ ...prices, usdPerHour: null }, 'clip').text).toBe('≈1 хв 20 с');
+  });
+
+  it('те, що не вміщається в ліміт, називає так, щоб було видно, чого бракує', () => {
+    const cost = costOf(5, 3.49) * 3;
+    expect(quote({ ...prices, left: cost }, 'scene', 3).fits).toBe(true);
+    // Після звичайного округлення обидві суми були б однакові.
+    expect(quote({ ...prices, left: cost - 1 }, 'scene', 3)).toEqual({
+      text: 'Не вміщається в ліміт: лишилося 0,01 $, а треба ≈0,02 $.',
+      fits: false,
+    });
+    expect(quote({ ...prices, left: -50 }, 'scene').text).toContain('лишилося 0,00 $');
   });
 });
 

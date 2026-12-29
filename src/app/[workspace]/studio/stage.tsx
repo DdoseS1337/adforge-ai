@@ -121,11 +121,12 @@ export function ClipStage({
         ref={video}
         controls
         muted
+        loop
         playsInline
         preload="auto"
-        poster={shot.parentId ? shotUrl(workspace, shot.parentId, 'full') : undefined}
+        poster={shotUrl(workspace, shot.id)}
         src={shotUrl(workspace, shot.id, 'full')}
-        onEnded={({ currentTarget }) => {
+        onTimeUpdate={({ currentTarget }) => {
           if (playedSeconds(currentTarget) > currentTarget.duration - 0.5) onWatched();
         }}
         style={stageStyle(shot.format)}

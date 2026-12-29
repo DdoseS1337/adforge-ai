@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { createIdea, listIdeas } from '@/server/ideas';
-import { addScene, findShot, listScenes, listShots, measure, updateProduct } from '@/server/studio';
+import { addScene, findShot, listScenes, listShots, updateProduct } from '@/server/studio';
 import { studioIdle } from '@/server/studio-run';
-import { change, comfy, fileOf, heldShare, rowsOf, SLOW, studio, withComfy } from './studio-kit';
+import { comfy, fileOf, heldShare, rowsOf, SLOW, studio, withComfy } from './studio-kit';
 
 withComfy();
 
@@ -108,17 +108,5 @@ describe('картинки', () => {
     process.env.COMFY_API_KEY = '';
     await expect(order()).rejects.toThrow('підключи ComfyUI');
     expect(await rowsOf(id)).toEqual([]);
-  });
-});
-
-it('час і ціну рахує за власними запусками, щойно їх стане три', async () => {
-  const { id, order } = await studio();
-  expect(await measure(id)).toMatchObject({ seconds: { scene: 5, clip: 78 }, spentMicroUsd: 0 });
-  await order({ formats: ['1x1'], count: 3 });
-  await studioIdle(id);
-  await change(id, { seconds: 9, costMicroUsd: 9000 });
-  expect(await measure(id)).toMatchObject({
-    seconds: { scene: 9, clip: 78 },
-    spentMicroUsd: 27_000,
   });
 });

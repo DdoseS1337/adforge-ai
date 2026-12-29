@@ -52,23 +52,24 @@ function usePreview(url: string, text: AdText): Preview {
   return preview;
 }
 
-/** Текст поверх прийнятої картинки. Літери складає застосунок, тож у них не буває помилок моделі. */
+/** Текст поверх прийнятого файла. Літери складає застосунок, тож у них не буває помилок моделі. */
 export function TextForm({
   workspace,
-  picture,
+  clean,
   start,
   onClose,
   onSaved,
 }: {
   workspace: string;
-  picture: { id: string; format: Format };
+  /** Файл без тексту. Ролик показуємо одним кадром. */
+  clean: { id: string; format: Format; video: boolean };
   start: AdText;
   onClose: () => void;
   onSaved: (id: string) => void;
 }) {
   const [text, setText] = useState(start);
   const { order, busy } = useOrder();
-  const preview = usePreview(`/api/${workspace}/shot/${picture.id}/text`, text);
+  const preview = usePreview(`/api/${workspace}/shot/${clean.id}/text`, text);
   const set = (changes: Partial<AdText>) => setText((last) => ({ ...last, ...changes }));
   // Порожній заголовок це ще не помилка: людина щойно відкрила форму.
   const error = text.headline.trim() ? preview.error : null;
@@ -77,20 +78,25 @@ export function TextForm({
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        order((batch) => saveAdAction(workspace, { batch, parentId: picture.id, text }), onSaved);
+        order((batch) => saveAdAction(workspace, { batch, parentId: clean.id, text }), onSaved);
       }}
     >
       <div className="bg-raised">
         <img
-          src={preview.src ?? shotUrl(workspace, picture.id, 'full')}
-          alt="Як виглядатиме реклама"
-          style={stageStyle(picture.format)}
+          src={preview.src ?? shotUrl(workspace, clean.id, clean.video ? 'small' : 'full')}
+          alt={clean.video ? 'Перший кадр ролика з текстом' : 'Як виглядатиме реклама'}
+          style={stageStyle(clean.format)}
           className={clsx(
             'mx-auto h-auto transition-opacity',
             preview.busy && text.headline.trim() && 'opacity-80',
           )}
         />
       </div>
+      {clean.video && (
+        <p className="px-5 pt-3 text-sm text-muted">
+          Це перший кадр. Текст стоятиме до кінця ролика.
+        </p>
+      )}
       <div className="grid gap-3.5 px-5 pt-4">
         <fieldset>
           <legend className="mb-1 text-sm font-medium">Вигляд</legend>

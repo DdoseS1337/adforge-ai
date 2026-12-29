@@ -17,19 +17,20 @@ import {
   type Scene,
   type ShotKind,
   type ShotStatus,
-  TYPICAL_SECONDS,
 } from '@/domain/studio';
 import { layoutAd } from './ad-text';
 import { findForeign, isUsed } from './ads';
-import { cutOut, maskInside } from './canvas';
-import { engineOf, stopJob } from './comfy';
+import { requireBudget } from './budget';
+import { cutOut, maskInside, readBackdrop, show } from './canvas';
+import { engineOf } from './comfy';
 import { inWorkspace, type Tx } from './db';
 import { describeProduct } from './describe';
 import { databaseCode, UserError } from './errors';
-import { deleteFiles, filePath, imageForModel, MediaError, storeUpload } from './media';
-import { signImage } from './provenance';
+import { deleteFiles, filePath, imageForModel, MediaError, storeCover, storeUpload } from './media';
+import { signImage, signVideo } from './provenance';
 import { ideas, type Product, products, type Shot, scenes, shots } from './schema';
-import { CLIP_SIZES, newKey, wakeStudio } from './studio-run';
+import { CLIP_SIZES, halt, newKey, originOf, wakeStudio } from './studio-run';
+import { framesOf, layOver } from './video';
 
 export type ProductCard = Omit<Product, 'workspaceId'> & {
   /** Останнє вирізання тла: поки товар не вирізано, видно, на чому спинилося. */
@@ -245,11 +246,11 @@ type Draft = Pick<Shot, 'kind' | 'productId'> &
 const cutting = (productId: string): Draft => ({ kind: 'cutout', productId });
 
 /**
- * Ставить роботи в чергу. Номер партії приходить від сторінки, тож подвійний натиск або повторно
- * надісланий запит другої партії не створить: такі ключі в базі вже є.
+ * Ставить роботи в чергу, якщо вони вміщаються в ліміт. Номер партії приходить від сторінки, тож
+ * подвійний натиск або повторно надісланий запит другої партії не створить: такі ключі вже є.
  */
 async function place(tx: Tx, workspaceId: string, batch: string, drafts: Draft[]) {
-  await tx
+  const placed = await tx
     .insert(shots)
     .values(
       drafts.map((draft, index) => ({
@@ -259,7 +260,13 @@ async function place(tx: Tx, workspaceId: string, batch: string, drafts: Draft[]
         seed: randomInt(2 ** 31),
       })),
     )
-    .onConflictDoNothing({ target: [shots.workspaceId, shots.key] });
+    .onConflictDoNothing({ target: [shots.workspaceId, shots.key] })
+    .returning({ kind: shots.kind });
+  await requireBudget(
+    tx,
+    workspaceId,
+    placed.map(({ kind }) => kind),
+  );
 }
 
 export async function orderScenes(
@@ -323,12 +330,16 @@ async function shotById(tx: Tx, id: string): Promise<Shot> {
   return shot;
 }
 
-/** Далі йдуть лише прийняті картинки: платити за продовження браку немає сенсу. */
-async function acceptedPicture(tx: Tx, id: string): Promise<Shot & { sha256: string }> {
+/** Далі йдуть лише прийняті файли: платити за продовження браку немає сенсу. */
+async function acceptedShot(
+  tx: Tx,
+  id: string,
+  kinds: ShotKind[],
+): Promise<Shot & { sha256: string }> {
   const shot = await shotById(tx, id);
   const { sha256 } = shot;
-  if (!sha256 || shot.verdict !== 'accepted' || !['scene', 'tall'].includes(shot.kind)) {
-    throw new UserError('Спершу прийми картинку.');
+  if (!sha256 || shot.verdict !== 'accepted' || !kinds.includes(shot.kind)) {
+    throw new UserError('Спершу прийми цей файл.');
   }
   return { ...shot, sha256 };
 }
@@ -365,7 +376,7 @@ async function orderNext(
 ) {
   requireEngine();
   await inWorkspace(workspaceId, async (tx) => {
-    const parent = await acceptedPicture(tx, order.parentId);
+    const parent = await acceptedShot(tx, order.parentId, ['scene', 'tall']);
     const { productId, ideaId, id: parentId } = parent;
     const draft: Draft = { ...draftOf(parent), productId, ideaId, parentId };
     await place(
@@ -378,25 +389,35 @@ async function orderNext(
   wakeStudio(workspaceId);
 }
 
-/** Картинка з текстом без збереження: щоб підібрати слова, дивлячись на результат. */
+/** Верстає текст під прийняту картинку або ролик. */
+async function composeAd(workspaceId: string, parentId: string, text: AdText) {
+  const { parent, product } = await inWorkspace(workspaceId, async (tx) => {
+    const shot = await acceptedShot(tx, parentId, ['scene', 'tall', 'clip']);
+    return { parent: shot, product: await productOf(tx, shot.productId) };
+  });
+  if (!product.cutoutSha256) throw new UserError('Тло цього товару ще не вирізано.');
+  const format = parent.format ?? '4x5';
+  const original = (sha256: string) => readFile(filePath(workspaceId, sha256, 'original'));
+  const [file, cutout] = await Promise.all([
+    original(parent.sha256),
+    original(product.cutoutSha256),
+  ]);
+  const backdrops =
+    parent.kind === 'clip' ? await framesOf(file, format) : [await readBackdrop(file)];
+  const [first] = backdrops;
+  if (!first) throw new Error('Немає на що класти текст');
+  const moving = parent.recipe.camera === 'moving';
+  const { layer } = await layoutAd(backdrops, cutout, format, text, { moving });
+  return { parent, product, file, layer, image: await show(first, layer) };
+}
+
+/** Реклама з текстом без збереження: щоб підібрати слова, дивлячись на результат. */
 export async function previewAd(
   workspaceId: string,
   parentId: string,
   text: AdText,
-): Promise<{ parent: Shot; product: Product; image: Buffer }> {
-  const { parent, product } = await inWorkspace(workspaceId, async (tx) => {
-    const picture = await acceptedPicture(tx, parentId);
-    return { parent: picture, product: await productOf(tx, picture.productId) };
-  });
-  if (!product.cutoutSha256) throw new UserError('Тло цього товару ще не вирізано.');
-  const [picture, cutout] = await Promise.all(
-    [parent.sha256, product.cutoutSha256].map((sha256) =>
-      readFile(filePath(workspaceId, sha256, 'original')),
-    ),
-  );
-  if (!picture || !cutout) throw new Error('Файлів картинки немає');
-  const { image } = await layoutAd(picture, cutout, parent.format ?? '4x5', text);
-  return { parent, product, image };
+): Promise<Buffer> {
+  return (await composeAd(workspaceId, parentId, text)).image;
 }
 
 /** Зберігає рекламу з текстом. Її не схвалюють окремо: людина щойно бачила саме цей вигляд. */
@@ -404,12 +425,20 @@ export async function saveAd(
   workspaceId: string,
   order: { batch: string; parentId: string; text: AdText },
 ): Promise<string> {
-  const { parent, product, image } = await previewAd(workspaceId, order.parentId, order.text);
-  const origin = product.seeThrough ? 'drawn' : 'mixed';
-  const file = await storeUpload(workspaceId, await signImage(image, origin, 'jpeg'));
-  const { sha256, mime, bytes, width, height } = file;
+  const made = await composeAd(workspaceId, order.parentId, order.text);
+  const { parent, image } = made;
+  const origin = originOf(parent, made.product);
+  const isClip = parent.kind === 'clip';
+  const { sha256, mime, bytes } = await storeUpload(
+    workspaceId,
+    isClip
+      ? signVideo((await layOver(made.file, made.layer)).video, origin)
+      : await signImage(image, origin, 'jpeg'),
+  );
+  if (isClip) await storeCover(workspaceId, sha256, image);
   return inWorkspace(workspaceId, async (tx) => {
-    const { productId, ideaId, id: parentId, format } = parent;
+    const { productId, ideaId, id: parentId, format, width, height } = parent;
+    const { scene, camera } = parent.recipe;
     const key = `${order.batch}:0`;
     await tx
       .insert(shots)
@@ -420,7 +449,7 @@ export async function saveAd(
         ideaId,
         parentId,
         format,
-        recipe: { scene: parent.recipe.scene, text: order.text },
+        recipe: { scene, camera, text: order.text },
         seed: 0,
         key,
         status: 'done',
@@ -470,17 +499,20 @@ export async function retryShots(workspaceId: string, ids: string[]) {
       .select()
       .from(shots)
       .where(and(inArray(shots.id, ids), inArray(shots.status, ['failed', 'unknown'])));
-    for (const { id, status, remoteId } of rows) {
+    const ordered: ShotKind[] = [];
+    for (const { id, kind, status, remoteId } of rows) {
       const askAgain = status === 'unknown' && remoteId !== null;
+      if (!askAgain) ordered.push(kind);
       await tx
         .update(shots)
         .set(
           askAgain
-            ? { status: 'running', sentAt: new Date(), error: null }
+            ? { status: 'running', error: null }
             : { status: 'waiting', key: newKey(), sends: 0, remoteId: null, error: null },
         )
         .where(eq(shots.id, id));
     }
+    await requireBudget(tx, workspaceId, ordered);
   });
   wakeStudio(workspaceId);
 }
@@ -512,7 +544,7 @@ export async function repeatShot(workspaceId: string, id: string, batch: string)
 export async function stopShots(workspaceId: string) {
   const open = await inWorkspace(workspaceId, async (tx) => {
     const rows = await tx
-      .select({ id: shots.id, remoteId: shots.remoteId })
+      .select()
       .from(shots)
       .where(inArray(shots.status, [...OPEN_STATUSES]))
       .for('update');
@@ -520,20 +552,7 @@ export async function stopShots(workspaceId: string) {
     await tx.update(shots).set({ status: 'canceled' }).where(inArray(shots.id, ids));
     return rows;
   });
-  await Promise.all(
-    open.map(async ({ id, remoteId }) => {
-      if (!remoteId) return;
-      try {
-        await stopJob(remoteId);
-      } catch {
-        // Чи спинилася робота, невідомо: людина спитає про неї ще раз або прибере.
-        const error = 'ComfyUI не відповів, тож робота могла й не зупинитися.';
-        await inWorkspace(workspaceId, (tx) =>
-          tx.update(shots).set({ status: 'unknown', error }).where(eq(shots.id, id)),
-        );
-      }
-    }),
-  );
+  await Promise.all(open.map(halt));
 }
 
 export async function deleteShot(workspaceId: string, id: string) {
@@ -596,36 +615,6 @@ export function listShots(workspaceId: string): Promise<ShotCard[]> {
       idea,
     }));
   });
-}
-
-export type Measured = {
-  /** Скільки секунд зазвичай іде на один файл кожного виду. */
-  seconds: typeof TYPICAL_SECONDS;
-  /** Скільки витрачено за останні 30 днів, у мільйонних долара. */
-  spentMicroUsd: number;
-};
-
-/** Власні заміри, а доки їх менше трьох, то цифри з проби. */
-export async function measure(workspaceId: string): Promise<Measured> {
-  const { rows } = await inWorkspace(workspaceId, (tx) =>
-    tx.execute<{
-      kind: keyof typeof TYPICAL_SECONDS;
-      seconds: number;
-      count: number;
-      spent: number;
-    }>(sql`
-      select kind,
-        percentile_cont(0.5) within group (order by seconds) as seconds,
-        count(seconds)::int as count,
-        coalesce(sum(cost_micro_usd), 0)::float8 as spent
-      from shots
-      where kind <> 'ad' and created_at > now() - interval '30 days'
-      group by kind
-    `),
-  );
-  const seconds = { ...TYPICAL_SECONDS };
-  for (const row of rows) if (row.count >= 3) seconds[row.kind] = row.seconds;
-  return { seconds, spentMicroUsd: rows.reduce((sum, { spent }) => sum + spent, 0) };
 }
 
 /** Файл студії разом із тим, що треба для його назви. */

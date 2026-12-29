@@ -5,6 +5,7 @@ import {
   CAMERAS,
   FORMATS,
   isOpen,
+  isVideo,
   REJECT_REASONS,
   SHOT_STATUSES,
   type ShotKind,
@@ -20,9 +21,11 @@ const NAMES: Record<ShotKind, string> = {
   ad: 'Реклама',
 };
 
-/** «Картинка 4:5», «Ролик 9:16». */
-export const shotName = ({ kind, format }: Pick<ShotCard, 'kind' | 'format'>) =>
-  `${NAMES[kind]} ${FORMATS[format].label}`;
+/** «Картинка 4:5», «Ролик 9:16», «Відеореклама 9:16». */
+export const shotName = (shot: Pick<ShotCard, 'kind' | 'format' | 'mime'>) => {
+  const name = shot.kind === 'ad' && isVideo(shot) ? 'Відеореклама' : NAMES[shot.kind];
+  return `${name} ${FORMATS[shot.format].label}`;
+};
 
 /** Чим файл відрізняється від сусідніх: написом, рухом камери або сценою. */
 export function shotAbout({ kind, recipe: { text, camera, scene } }: ShotCard): string {
@@ -103,25 +106,18 @@ export function ShotGrid({
   );
 }
 
-/** Ролик починається з картинки, з якої його зроблено, тож вона і є його обкладинкою. */
-export function ShotCover({
-  workspace,
-  shot: { id, kind, parentId },
-}: {
-  workspace: string;
-  shot: Pick<ShotCard, 'id' | 'kind' | 'parentId'>;
-}) {
+function ShotCover({ workspace, shot }: { workspace: string; shot: ShotCard }) {
   return (
     <>
       <img
-        src={shotUrl(workspace, (kind === 'clip' && parentId) || id)}
+        src={shotUrl(workspace, shot.id)}
         alt=""
         loading="lazy"
         className="size-full object-contain"
       />
-      {kind === 'clip' && (
-        <span className="absolute top-2 left-2 grid size-6 place-items-center rounded-full bg-black/65 text-white">
-          <Play aria-label="Ролик" className="size-3 fill-current" />
+      {isVideo(shot) && (
+        <span className="absolute inset-0 m-auto grid size-8 place-items-center rounded-full bg-black/60 text-white">
+          <Play aria-label="Ролик" className="size-3.5 translate-x-px fill-current" />
         </span>
       )}
     </>

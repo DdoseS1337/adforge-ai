@@ -15,7 +15,7 @@ export async function GET(request: Request, context: RouteContext<'/api/[workspa
 
   const { sha256, mime } = shot;
   const { searchParams } = new URL(request.url);
-  const small = searchParams.has('small') && mime.startsWith('image/');
+  const small = searchParams.has('small');
   return serveFile(request, {
     workspaceId: workspace.id,
     sha256,

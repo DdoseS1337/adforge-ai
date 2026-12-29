@@ -137,11 +137,11 @@ export async function sendJob(order: ComfyOrder, key: string): Promise<string> {
 export type JobState =
   | { status: 'queued' }
   | { status: 'running' }
-  | { status: 'done'; file: Uint8Array; seconds: number | null }
-  | { status: 'failed'; error: string }
-  | { status: 'canceled' };
-
-const GONE = 'ComfyUI про цю роботу вже не знає: сервер перезапустили або файл стерто.';
+  | { status: 'done'; seconds: number | null; file: Uint8Array }
+  | { status: 'failed'; seconds: number | null; error: string }
+  | { status: 'canceled'; seconds: number | null }
+  /** Сервер про цю роботу вже не знає: його перезапустили або файл стерто. */
+  | { status: 'gone' };
 
 /** Скільки робота тривала. Власний сервер цього не каже: тоді null, і час міряє той, хто питає. */
 function secondsOf({ metrics, startedAt, completedAt }: Job): number | null {
@@ -156,28 +156,35 @@ export async function readJob(graph: GraphName, id: string): Promise<JobState> {
     job = await connect().jobs.get(id);
   } catch (error) {
     if (!(error instanceof NotFound)) throw error;
-    return { status: 'failed', error: GONE };
+    return { status: 'gone' };
   }
+  const seconds = secondsOf(job);
   if (job.status === 'succeeded') {
     const [output] = job.getOutputs(nodeId(GRAPHS[graph], 'result'));
-    if (!output) return { status: 'failed', error: 'ComfyUI закінчив, але файла не віддав.' };
-    const file = await output.toBytes({ timeoutMs: 120_000 });
-    return { status: 'done', file, seconds: secondsOf(job) };
+    if (!output) {
+      return { status: 'failed', seconds, error: 'ComfyUI закінчив, але файла не віддав.' };
+    }
+    return { status: 'done', seconds, file: await output.toBytes({ timeoutMs: 120_000 }) };
   }
   if (job.status === 'failed') {
-    return { status: 'failed', error: failureText(job.failureCategory, job.error?.message ?? '') };
+    const error = failureText(job.failureCategory, job.error?.message ?? '');
+    return { status: 'failed', seconds, error };
   }
-  if (job.status === 'canceled') return { status: 'canceled' };
-  if (job.status === 'expired') return { status: 'failed', error: GONE };
+  if (job.status === 'canceled') return { status: 'canceled', seconds };
+  if (job.status === 'expired') return { status: 'gone' };
   return { status: job.status === 'queued' ? 'queued' : 'running' };
 }
 
-/** Просить зупинити роботу. Якщо її вже немає, то й зупиняти нічого. */
-export async function stopJob(id: string): Promise<void> {
+/** Просить зупинити роботу й каже, чи вона вже почалася. */
+export async function stopJob(id: string): Promise<boolean> {
   try {
-    await (await connect().jobs.get(id)).cancel();
+    const job = await connect().jobs.get(id);
+    const begun = job.status !== 'queued' && job.status !== 'expired';
+    await job.cancel();
+    return begun;
   } catch (error) {
     if (!(error instanceof NotFound)) throw error;
+    return false;
   }
 }
 

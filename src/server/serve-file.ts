@@ -43,11 +43,11 @@ export async function serveFile(
   }
   headers.set('content-length', String(end - start + 1));
 
-  const body = FileStream.from(chunks(path, start, end)) as ReadableStream;
+  const body = FileStream.from(readChunks(path, { start, end })) as ReadableStream;
   return new Response(body, { status: headers.has('content-range') ? 206 : 200, headers });
 }
 
 /** Файл відкриває перше читання: якщо браузер обірвав запит раніше, закривати буде нічого. */
-async function* chunks(path: string, start: number, end: number) {
-  yield* createReadStream(path, { start, end });
+export async function* readChunks(path: string, range?: { start: number; end: number }) {
+  yield* createReadStream(path, range);
 }

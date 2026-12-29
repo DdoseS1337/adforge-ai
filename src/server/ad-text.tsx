@@ -4,12 +4,12 @@ import { ImageResponse } from 'next/og';
 import type { CSSProperties, ReactElement } from 'react';
 import sharp from 'sharp';
 import { type AdText, FORMATS, type Format, type Look, typeset } from '@/domain/studio';
-import { type Box, productPlace } from './canvas';
+import { type Backdrop, type Box, type Canvas, productPlace } from './canvas';
 import { UserError } from './errors';
 
 /**
- * Накладає текст на готову картинку. Літери верстає застосунок, а не модель: кирилиця виходить
- * чистою, а розмір, місце й контраст можна порахувати.
+ * Верстає текст, який лягає на готову картинку або ролик. Літери малює застосунок, а не модель:
+ * кирилиця виходить чистою, а розмір, місце й контраст можна порахувати.
  */
 
 /** Поля кадру. У 9:16 зверху 14 %, знизу 35 % і по боках 6 % закриває сам застосунок. */
@@ -21,6 +21,8 @@ const FRAME: Record<Format, { top: number; bottom: number }> = {
 export const SIDE = 66;
 /** Проміжок між текстом і товаром. */
 const GAP = 14;
+/** Коли камера наближається, верх товару підіймається: у пробних роликах до 2 % висоти кадру. */
+const CAMERA_REACH = 0.03;
 
 /** Найбільший розмір заголовка. Довший текст зменшуємо, доки його ще видно з телефона. */
 const LARGEST: Record<Look, Record<Format, number>> = {
@@ -362,9 +364,9 @@ async function drawFitting(
   }
 }
 
-type Picture = { data: Buffer; width: number; height: number };
+const byLuminance = (a: Rgb, b: Rgb) => luminance(a) - luminance(b);
 
-function coloursIn({ data, width }: Picture, box: Box): Rgb[] {
+function coloursIn({ data, width }: Backdrop, box: Box): Rgb[] {
   const found: Rgb[] = [];
   for (let y = box.top; y < box.top + box.height; y += 3) {
     for (let x = box.left; x < box.left + box.width; x += 3) {
@@ -372,7 +374,7 @@ function coloursIn({ data, width }: Picture, box: Box): Rgb[] {
       found.push([data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0]);
     }
   }
-  return found.sort((a, b) => luminance(a) - luminance(b));
+  return found.sort(byLuminance);
 }
 
 /** Чим намалювати текст і чим та наскільки перекрити тло під ним. */
@@ -382,13 +384,16 @@ const FOG = 3;
 /**
  * Білий текст на затемненому тлі чи темний на висвітленому: беремо те, що менше псує картинку.
  * Висвітлене тло схоже на туман, тож воно «коштує» дорожче. Кілька найневдаліших пікселів читати
- * не заважають, тому міряємо за тим, що гірше за 98 % решти.
+ * не заважають, тому міряємо за тим, що гірше за 98 % решти, і то в найневдалішому кадрі.
  */
-function legible(colours: Rgb[], { ink, shade }: Tints) {
-  const at = (share: number) => colours[Math.floor((colours.length - 1) * share)] ?? WHITE;
+function legible(backdrops: Rgb[][], { ink, shade }: Tints) {
+  const at = (share: number) =>
+    backdrops
+      .map((colours) => colours[Math.floor((colours.length - 1) * share)] ?? WHITE)
+      .sort(byLuminance);
   const [light, dark] = [
-    { text: WHITE, paint: shade, worst: at(0.98) },
-    { text: ink, paint: WHITE, worst: at(0.02) },
+    { text: WHITE, paint: shade, worst: at(0.98).at(-1) ?? WHITE },
+    { text: ink, paint: WHITE, worst: at(0.02)[0] ?? WHITE },
   ].map(({ text, paint, worst }) => {
     let share = 0;
     while (contrast(mix(worst, paint, share), text) < READABLE + 0.3) share += 0.02;
@@ -397,31 +402,36 @@ function legible(colours: Rgb[], { ink, shade }: Tints) {
   return dark.share * FOG < light.share ? dark : light;
 }
 
-/** Затемнює або висвітлює верх кадру. Самого товару не чіпає, лише те, що за ним. */
+/** Затемнює або висвітлює верх кадру. Товар, який стоїть нерухомо, лишається без тіні. */
 function paintShade(
-  picture: Picture,
-  { paint, share }: Legible,
+  { data, width, height }: Canvas,
+  { paint: [r, g, b], share }: Legible,
   until: number,
-  product: Box & { alpha: Buffer },
+  still: (Box & { alpha: Buffer }) | null,
 ) {
-  const { data, width, height } = picture;
   const fade = Math.round(height * 0.16);
   for (let y = 0; y < Math.min(height, until + fade); y++) {
     const t = Math.max(0, (y - until) / fade);
     const strength = share * (1 - t * t * (3 - 2 * t));
-    const row = y - product.top;
     for (let x = 0; x < width; x++) {
-      const column = x - product.left;
-      const inside = row >= 0 && row < product.height && column >= 0 && column < product.width;
-      const held = inside ? (product.alpha[row * product.width + column] ?? 0) / 255 : 0;
-      const amount = strength * (1 - held);
-      const i = (y * width + x) * 3;
-      for (let c = 0; c < 3; c++) {
-        const value = data[i + c] ?? 0;
-        data[i + c] = Math.round(value + ((paint[c] ?? 0) - value) * amount);
-      }
+      const held = still ? alphaAt(still, x, y) / 255 : 0;
+      const i = (y * width + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = Math.round(255 * strength * (1 - held));
     }
   }
+}
+
+function alphaAt(
+  { left, top, width, height, alpha }: Box & { alpha: Buffer },
+  x: number,
+  y: number,
+) {
+  const [column, row] = [x - left, y - top];
+  const inside = column >= 0 && column < width && row >= 0 && row < height;
+  return inside ? (alpha[row * width + column] ?? 0) : 0;
 }
 
 function recolour(layer: Layer, [r, g, b]: Rgb): Layer {
@@ -435,8 +445,8 @@ function recolour(layer: Layer, [r, g, b]: Rgb): Layer {
 }
 
 export type AdLayout = {
-  /** PNG без втрат: формат файла вибирає той, хто його зберігає. */
-  image: Buffer;
+  /** Прозорий шар на весь кадр: тінь під текстом і сам текст. */
+  layer: Canvas;
   /** Де саме стоїть кожна частина тексту. */
   boxes: Box[];
   product: Box;
@@ -444,11 +454,13 @@ export type AdLayout = {
   contrast: number;
 };
 
+/** Верстає текст під картинку або під кілька кадрів ролика: читатися він має на кожному. */
 export async function layoutAd(
-  picture: Uint8Array,
+  backdrops: Backdrop[],
   cutout: Uint8Array,
   format: Format,
   text: AdText,
+  { moving = false } = {},
 ): Promise<AdLayout> {
   const { width: W, height: H } = FORMATS[format];
   const { look } = text;
@@ -460,12 +472,8 @@ export async function layoutAd(
     // У 9:16 своя кнопка стоїть у самому застосунку, а друга лише заважала б.
     button: format === '9x16' ? '' : typeset(text.button),
   };
-  const [{ data }, product, tints] = await Promise.all([
-    sharp(picture).removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true }),
-    productPlace(cutout, format),
-    tintsOf(cutout),
-  ]);
-  const canvas: Picture = { data, width: W, height: H };
+  const [product, tints] = await Promise.all([productPlace(cutout, format), tintsOf(cutout)]);
+  const ceiling = product.top - GAP - (moving ? Math.round(H * CAMERA_REACH) : 0);
 
   const inCard = look === 'card';
   const chips = await drawChips(
@@ -477,10 +485,11 @@ export async function layoutAd(
   // У 9:16 низ кадру зайнятий, тож ціна стоїть одразу під заголовком.
   const under = format === '9x16' ? chips.price : undefined;
   const top = inCard ? Math.max(frame.top - 14, format === '9x16' ? 270 : 0) : frame.top;
-  const room = Math.min(product.top - GAP, H * 0.45) - top - (under ? under.height + 18 : 0);
+  const room = Math.min(ceiling, H * 0.45) - top - (under ? under.height + 18 : 0);
 
   // Плашка має відрізнятися від тла: на світлому вона темна, на темному біла.
-  const behind = coloursIn(canvas, { left: 0, top, width: W, height: Math.round(room) });
+  const wall = { left: 0, top, width: W, height: Math.round(room) };
+  const behind = backdrops[0] ? coloursIn(backdrops[0], wall) : [];
   const bright = luminance(behind[Math.floor(behind.length / 2)] ?? WHITE) > 0.5;
   const plate: [Rgb, Rgb] = bright ? [tints.ink, WHITE] : [WHITE, tints.ink];
   const { layer, needed } = await drawFitting(
@@ -496,14 +505,19 @@ export async function layoutAd(
     );
   }
 
+  const canvas: Canvas = { data: Buffer.alloc(W * H * 4), width: W, height: H };
   const placed: Layer[] = [];
   const head = { ...layer, top: top + layer.top };
   let measured = contrast(tints.ink, WHITE);
   if (inCard) {
     placed.push(head);
   } else {
-    const choice = legible(coloursIn(canvas, head), tints);
-    if (choice.share > 0) paintShade(canvas, choice, head.top + head.height + 6, product);
+    const choice = legible(
+      backdrops.map((backdrop) => coloursIn(backdrop, head)),
+      tints,
+    );
+    const until = head.top + head.height + 6;
+    if (choice.share > 0) paintShade(canvas, choice, until, moving ? null : product);
     placed.push(recolour(head, choice.text));
     measured = choice.contrast;
   }
@@ -528,7 +542,7 @@ export async function layoutAd(
     }
   }
 
-  const image = await sharp(canvas.data, { raw: { width: W, height: H, channels: 3 } })
+  const data = await sharp(canvas.data, { raw: { width: W, height: H, channels: 4 } })
     .composite(
       placed.map(({ data: input, width, height, left: x, top: y }) => ({
         input,
@@ -537,9 +551,9 @@ export async function layoutAd(
         top: y,
       })),
     )
-    .png({ compressionLevel: 2 })
+    .raw()
     .toBuffer();
   const { alpha: _, ...productBox } = product;
   const boxes = placed.map(({ data: _data, ...box }) => box);
-  return { image, boxes, product: productBox, contrast: measured };
+  return { layer: { ...canvas, data }, boxes, product: productBox, contrast: measured };
 }

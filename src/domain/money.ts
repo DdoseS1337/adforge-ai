@@ -6,9 +6,9 @@ export function moneyIn(currency: string): (value: number) => string {
   return (value) => (value < 1000 ? exact : round).format(value);
 }
 
-/** Сума, яку ввела людина: «15», «15,50 $», «1 500». null, якщо це не сума або нуль. */
+/** Сума, яку ввела людина: «15», «15,50 $», «1 500». null, якщо це не сума. */
 export function parseMoney(text: string): number | null {
   const [, whole, cents = ''] =
     text.replace(/\s/g, '').match(/^\D?(\d{1,9})(?:[.,](\d{1,2}))?\D*$/) ?? [];
-  return Number(`${whole}.${cents}`) || null;
+  return whole === undefined ? null : Number(`${whole}.${cents}`);
 }

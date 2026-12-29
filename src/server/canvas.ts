@@ -7,6 +7,9 @@ import { type FirstFormat, FORMATS, type Format } from '@/domain/studio';
  */
 export type Canvas = { data: Buffer; width: number; height: number };
 
+/** Готова картинка або кадр ролика: лише колір, без прозорості. */
+export type Backdrop = { data: Buffer; width: number; height: number };
+
 /** Яку частку кадру займає товар і на якій висоті стоїть його низ. */
 const PLACES: Record<FirstFormat, { tall: number; wide: number; floor: number }> = {
   '1x1': { tall: 0.64, wide: 0.66, floor: 0.82 },
@@ -33,6 +36,18 @@ const plane = (data: Buffer, width: number, height: number) =>
 export const toPng = ({ data, width, height }: Canvas) =>
   sharp(data, { raw: { width, height, channels: 4 } })
     .png({ compressionLevel: 6 })
+    .toBuffer();
+
+export async function readBackdrop(picture: Uint8Array): Promise<Backdrop> {
+  const { data, info } = await rgb(picture);
+  return { data, width: info.width, height: info.height };
+}
+
+/** Кадр як PNG, а якщо дали прозорий шар, то разом із ним. Формат файла вибирає вже той, хто зберігає. */
+export const show = ({ data, width, height }: Backdrop, layer?: Canvas) =>
+  sharp(data, { raw: { width, height, channels: 3 } })
+    .composite(layer ? [{ input: layer.data, raw: { width, height, channels: 4 } }] : [])
+    .png({ compressionLevel: 2 })
     .toBuffer();
 
 /** Прозорість фото, якщо його тло вже прибрали. null, якщо фото звичайне. */

@@ -1,17 +1,21 @@
 import type { Metadata } from 'next';
 import { type ReactNode, Suspense } from 'react';
 import type { IdeaInput } from '@/domain/analysis';
+import { ideaCode } from '@/domain/codes';
 import { SCENES } from '@/domain/scenes';
-import { type AdText, estimateLabel, isOpen, type ShotKind } from '@/domain/studio';
+import { type AdText, durationLabel, isOpen } from '@/domain/studio';
 import { plural } from '@/domain/time';
 import { listBrands } from '@/server/brands';
+import { readBudget } from '@/server/budget';
 import { engineOf } from '@/server/comfy';
 import { listIdeas } from '@/server/ideas';
-import { listProducts, listScenes, listShots, measure, type ShotCard } from '@/server/studio';
-import { shotUrl, studioUrl } from '@/ui/urls';
+import { listProducts, listScenes, listShots, type ShotCard } from '@/server/studio';
+import { packUrl, shotUrl, studioUrl } from '@/ui/urls';
 import { currentWorkspace } from '../workspace';
+import { BudgetLine } from './budget-line';
 import { ConnectEngine, EngineNote } from './engine';
 import { OrderForm } from './order-form';
+import { type Pack, PackButton } from './pack';
 import { Broken, Progress } from './queue';
 import { SCENE_PICTURES } from './scene-pictures';
 import type { SceneChoice } from './scenes';
@@ -20,7 +24,7 @@ import { ShotPanel } from './shot-panel';
 
 export const metadata: Metadata = { title: 'Студія' };
 
-type Section = { title: string; note?: string; shots: ShotCard[] };
+type Section = { title: string; note: string; shots: ShotCard[] };
 
 export default async function StudioPage({
   params,
@@ -28,16 +32,16 @@ export default async function StudioPage({
 }: PageProps<'/[workspace]/studio'>) {
   const workspace = await currentWorkspace((await params).workspace);
   const query = await searchParams;
-  const [products, ownScenes, shots, measured, ideas, brands] = await Promise.all([
+  const [products, ownScenes, shots, budget, ideas, brands] = await Promise.all([
     listProducts(workspace.id),
     listScenes(workspace.id),
     listShots(workspace.id),
-    measure(workspace.id),
+    readBudget(workspace.id),
     listIdeas(workspace.id),
     listBrands(workspace.id),
   ]);
   const engine = engineOf();
-  const { seconds } = measured;
+  const { seconds } = budget;
   const idea = ideas.find(({ no }) => no === Number(query.idea)) ?? null;
 
   const drawing = shots.filter(({ status }) => isOpen(status));
@@ -49,6 +53,7 @@ export default async function StudioPage({
   const undecided = done.filter(({ verdict }) => !verdict);
   const accepted = done.filter(({ verdict }) => verdict === 'accepted');
   const rejected = done.filter(({ verdict }) => verdict === 'rejected');
+  const packs = packsOf(workspace.slug, accepted);
   const sections: Section[] = [
     {
       title: 'На схвалення',
@@ -57,7 +62,7 @@ export default async function StudioPage({
     },
     {
       title: 'З текстом',
-      note: 'Готова реклама: завантаж і став у кабінет.',
+      note: 'Готова реклама. В архіві будуть усі прийняті файли, назви оголошень, тексти й мітки для посилань.',
       shots: accepted.filter(({ kind }) => kind === 'ad'),
     },
     {
@@ -66,6 +71,9 @@ export default async function StudioPage({
       shots: accepted.filter(({ kind }) => kind !== 'ad'),
     },
   ];
+
+  /** Архів беруть біля готової реклами, а доки її немає, біля чистих кадрів. */
+  const ready = sections.slice(1).find((section) => section.shots.length > 0);
 
   const ideaNo = idea?.no ?? null;
   const address = (shot: string | null) => studioUrl(workspace.slug, { idea: ideaNo, shot });
@@ -101,9 +109,8 @@ export default async function StudioPage({
     }),
   ];
 
-  const secondsFor = (kind: ShotKind) => (kind === 'ad' ? 0 : seconds[kind]);
   const cuts = products.filter(({ cutting }) => cutting && isOpen(cutting.status)).length;
-  const left = drawing.reduce((sum, { kind }) => sum + secondsFor(kind), cuts * seconds.cutout);
+  const left = drawing.reduce((sum, { kind }) => sum + seconds[kind], cuts * seconds.cutout);
 
   return (
     <div className="flex flex-1 items-start">
@@ -116,13 +123,16 @@ export default async function StudioPage({
           </p>
         ) : engine ? (
           <Suspense fallback={<p className="mt-1 text-muted">Питаю ComfyUI…</p>}>
-            <EngineNote engine={engine} spent={measured.spentMicroUsd} />
+            <EngineNote engine={engine} />
           </Suspense>
         ) : (
           <p className="mt-1 max-w-2xl text-muted">
             Робить рекламні картинки й ролики з фото твого товару: ставить його в сцену, домальовує
             до 9:16, оживляє й накладає текст.
           </p>
+        )}
+        {engine && (
+          <BudgetLine workspace={workspace.slug} budget={budget} rented={engine.place === 'own'} />
         )}
         {!engine && !workspace.isDemo && <ConnectEngine />}
 
@@ -132,15 +142,14 @@ export default async function StudioPage({
           products={products}
           scenes={scenes}
           idea={idea && { no: idea.no, title: idea.title, scene: idea.scene }}
-          engine={engine && { usdPerHour: engine.usdPerHour }}
-          seconds={seconds.scene}
+          prices={engine && budget}
         />
 
         {drawing.length + cuts > 0 && (
           <Progress
             workspace={workspace.slug}
             count={drawing.length}
-            estimate={estimateLabel(left, null)}
+            estimate={durationLabel(left)}
           />
         )}
         {[...broken].map(([error, list]) => (
@@ -154,15 +163,20 @@ export default async function StudioPage({
         ))}
 
         {sections.map(
-          ({ title, note, shots: list }) =>
-            list.length > 0 && (
-              <section key={title} className="mt-9">
-                <Heading title={title} count={list.length} />
-                {note && <p className="mt-0.5 max-w-2xl text-sm text-muted">{note}</p>}
+          (section) =>
+            section.shots.length > 0 && (
+              <section key={section.title} className="mt-9">
+                <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+                  <div className="min-w-60 flex-1">
+                    <Heading title={section.title} count={section.shots.length} />
+                    <p className="mt-0.5 max-w-2xl text-sm text-muted">{section.note}</p>
+                  </div>
+                  {section === ready && <PackButton packs={packs} />}
+                </div>
                 <div className="mt-4">
                   <ShotGrid
                     workspace={workspace.slug}
-                    shots={list}
+                    shots={section.shots}
                     selected={selected?.id ?? null}
                     hrefFor={address}
                   />
@@ -202,8 +216,7 @@ export default async function StudioPage({
           made={done.filter(({ parentId }) => parentId === selected.id).map(relative)}
           links={{ close: address(null), previous: step(-1), next: step(1) }}
           nextUndecided={next ? address(next.id) : null}
-          engine={engine && { usdPerHour: engine.usdPerHour }}
-          seconds={seconds}
+          prices={engine && budget}
           startText={startText(selected, {
             shots: done,
             idea: ideas.find(({ no }) => no === selected.idea?.no) ?? null,
@@ -226,6 +239,21 @@ function Heading({ title, count, inline }: { title: string; count: number; inlin
   );
   const look = 'text-lg font-semibold tracking-tight';
   return inline ? <span className={look}>{text}</span> : <h2 className={look}>{text}</h2>;
+}
+
+/** Запускають зазвичай одну ідею, тож архів у кожної свій. Найновіша стоїть першою. */
+function packsOf(workspace: string, accepted: ShotCard[]): Pack[] {
+  const packs = [...Map.groupBy(accepted, ({ idea }) => idea?.no ?? 0)]
+    .sort(([a], [b]) => b - a)
+    .map(([no, files]) => ({
+      href: packUrl(workspace, no || 'none'),
+      code: no ? ideaCode(no) : null,
+      title: files[0]?.idea?.title ?? 'Без ідеї',
+      files: files.length,
+    }));
+  if (packs.length < 2) return packs;
+  const all = { href: packUrl(workspace, 'all'), code: null, title: 'Усе разом' };
+  return [...packs, { ...all, files: accepted.length }];
 }
 
 const fits = (text: string, max: number) => (text.length <= max ? text : '');
