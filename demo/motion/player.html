@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>motion</title>
+<link rel="stylesheet" href="/font/oswald/700.css"><link rel="stylesheet" href="/font/oswald/500.css">
+<link rel="stylesheet" href="/fontv/onest/index.css"><link rel="stylesheet" href="/fontv/martian-mono/index.css">
+<style>body{margin:0;background:#000}canvas{width:360px;height:640px}</style>
+<canvas id="film"></canvas>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+import { kit, wav } from './audio.js';
+import { FPS, Stage } from './engine.js';
+
+const query = new URLSearchParams(location.search);
+const film = (await import(`./scenes/${query.get('scene')}.js`)).default;
+const probe = 'АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя ₴ 0123456789 ABC «»—·%×';
+await Promise.all(['700 40px Oswald', '500 40px Oswald', '900 40px "Onest Variable"', '600 40px "Onest Variable"', '500 40px "Martian Mono Variable"', '700 40px "Martian Mono Variable"'].map((f) => document.fonts.load(f, probe)));
+const stage = new Stage(document.getElementById('film'), Number(query.get('sub') ?? 8));
+stage.draft = query.has('draft');
+await stage.open(film);
+const send = async (name, body) => { const r = await fetch(`/put/${name}`, { method: 'POST', body }); if (!r.ok) throw new Error(`put ${name}: ${r.status}`); };
+window.gpu = (() => { const gl = stage.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'unknown'; })();
+window.seconds = film.seconds;
+window.pick = async (times) => { for (const [i, t] of times.entries()) await send(`pick/${i}`, stage.frame(Math.round(t * FPS), film.seconds)); return times.length; };
+window.run = async () => { const total = Math.round(film.seconds * FPS); for (let i = 0; i < total; i++) await send(`film/${i}`, stage.frame(i, film.seconds)); return total; };
+window.voice = async () => { const ctx = new OfflineAudioContext(2, Math.round(film.seconds * 48000), 48000); film.sound?.(kit(ctx), film); await send('sound/0', wav(await ctx.startRendering())); return true; };
+window.stage = stage; window.at = (x, y) => { const p = stage.pixels; const i = ((1920 - y) * 1080 + x) * 4; return [p[i], p[i+1], p[i+2]]; };
+window.ready = true;
+</script>

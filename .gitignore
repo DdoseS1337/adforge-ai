@@ -9,6 +9,10 @@ docs/private/
 # Робочі дані: збережена реклама й база лишаються на цій машині
 data/
 
+# Кадри й ролики, намальовані на цій машині
+demo/motion/out/
+demo/motion/profile-*/
+
 # Збірка
 node_modules/
 .next/
