@@ -65,9 +65,12 @@
 
 | Платформа | Параметри |
 |---|---|
-| Meta | `utm_source=meta&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}` |
-| Google Ads | `utm_source=google&utm_campaign={campaignid}&utm_term={adgroupid}&utm_content={creative}`; для PMax `{assetgroupid}` |
+| Meta | `utm_source=facebook&utm_medium=cpc&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}` |
+| Google Ads | `utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_term={adgroupid}&utm_content={creative}` |
+| Google Ads, PMax | `utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_content={assetgroupid}` |
 | Обидві | зберігати `gclid` і `fbclid` без змін регістру й хешування |
+
+Ці ж мітки студія кладе в архів для запуску, у файл «Тексти й мітки.txt». Джерело названо `facebook`, бо саме так його шукає готове прохання про запит до CRM на сторінці «Креативи».
 
 Правила:
 
