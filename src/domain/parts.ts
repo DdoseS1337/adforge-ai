@@ -1,0 +1,6 @@
+/** Ділить список на частини, коли за раз можна подужати лише стільки. */
+export function inParts<T>(items: readonly T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
+    items.slice(index * size, (index + 1) * size),
+  );
+}

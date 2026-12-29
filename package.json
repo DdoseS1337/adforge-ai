@@ -1,0 +1,59 @@
+{
+  "name": "adforge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "setup": "npm run db:up && npm run db:migrate && npm run db:seed",
+    "dev": "next dev -H 127.0.0.1 -p 3100",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1 -p 3100",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose stop",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "typecheck": "next typegen && tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@comfyorg/sdk": "0.9.0",
+    "@fontsource-variable/martian-mono": "^6.0.1",
+    "@fontsource-variable/onest": "^6.0.1",
+    "@fontsource/golos-text": "^5.3.1",
+    "@fontsource/lora": "^5.3.1",
+    "@fontsource/oswald": "^5.3.1",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "clsx": "^2.1.1",
+    "decode-ico": "^0.4.1",
+    "drizzle-orm": "^0.45.4",
+    "lucide-react": "^1.96.0",
+    "next": "^16.5.3",
+    "node-html-parser": "^9.0.24",
+    "pg": "^8.23.1",
+    "radix-ui": "^1.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "drizzle-kit": "^0.31.11",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
