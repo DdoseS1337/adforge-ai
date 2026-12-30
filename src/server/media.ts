@@ -46,13 +46,27 @@ async function exists(file: string) {
   );
 }
 
-async function store(file: string, bytes: Uint8Array) {
+async function write(file: string, bytes: Uint8Array) {
   if (await exists(file)) return;
   await mkdir(path.dirname(file), { recursive: true });
   // Спершу поруч, потім перейменування: обірваний запис не лишить половину файла.
   const partial = `${file}.${randomUUID()}.part`;
   await writeFile(partial, bytes);
   await rename(partial, file);
+}
+
+const writing = new Map<string, Promise<void>>();
+
+/**
+ * Однаковий файл кілька робіт можуть класти водночас, а замінити його в цю мить Windows не дає.
+ * Тож пише лише перша, решта чекає на неї.
+ */
+function store(file: string, bytes: Uint8Array): Promise<void> {
+  const begun = writing.get(file);
+  if (begun) return begun;
+  const written = write(file, bytes).finally(() => writing.delete(file));
+  writing.set(file, written);
+  return written;
 }
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
