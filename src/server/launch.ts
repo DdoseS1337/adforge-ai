@@ -1,6 +1,6 @@
 import { access } from 'node:fs/promises';
 import { makeZip } from 'client-zip';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { launchPlan, NOTES, packName } from '@/domain/launch';
 import { today } from '@/domain/time';
 import { inWorkspace } from './db';
@@ -18,7 +18,7 @@ export type PackChoice = number | 'none' | 'all';
 export async function launchPack(workspace: Workspace, choice: PackChoice) {
   const rows = await inWorkspace(workspace.id, (tx) =>
     tx
-      .select({ shot: shots, product: products.name, idea: ideas })
+      .select({ shot: shots, product: products, idea: ideas })
       .from(shots)
       .innerJoin(products, eq(products.id, shots.productId))
       .leftJoin(ideas, eq(ideas.id, shots.ideaId))
@@ -26,6 +26,8 @@ export async function launchPack(workspace: Workspace, choice: PackChoice) {
         and(
           eq(shots.status, 'done'),
           eq(shots.verdict, 'accepted'),
+          // Окремі кадри сценарію в кабінет не йдуть: вони вже всередині ролика.
+          or(eq(shots.kind, 'film'), and(isNull(shots.scriptId), ne(shots.kind, 'take'))),
           choice === 'none' ? isNull(shots.ideaId) : undefined,
           typeof choice === 'number' ? eq(ideas.no, choice) : undefined,
         ),
@@ -33,7 +35,7 @@ export async function launchPack(workspace: Workspace, choice: PackChoice) {
       // Спершу готова реклама, далі чисті кадри.
       .orderBy(
         asc(ideas.no),
-        sql`${shots.kind} <> 'ad'`,
+        sql`${shots.kind} not in ('ad', 'film')`,
         asc(products.name),
         asc(shots.format),
         asc(shots.createdAt),
@@ -42,9 +44,11 @@ export async function launchPack(workspace: Workspace, choice: PackChoice) {
   const accepted = rows.map(({ shot, product, idea }) => ({
     id: shot.id,
     text: (shot.kind === 'ad' && shot.recipe.text) || null,
+    script: shot.recipe.film?.script ?? null,
+    rules: product.rules,
     format: shot.format ?? ('4x5' as const),
     mime: shot.mime ?? '',
-    product,
+    product: product.name,
     idea,
     path: filePath(workspace.id, shot.sha256 ?? '', 'original'),
     lastModified: shot.createdAt,

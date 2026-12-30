@@ -1,11 +1,19 @@
-import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { and, asc, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import sharp from 'sharp';
 import { clipPrompt, scenePrompt, tallPrompt } from '@/domain/scenes';
-import { FORMATS, type Format, OPEN_STATUSES, type ShotStatus } from '@/domain/studio';
+import {
+  FORMATS,
+  type Format,
+  isRemote,
+  nextOf,
+  OPEN_STATUSES,
+  REMOTE_KINDS,
+  type RemoteKind,
+  type ShotStatus,
+} from '@/domain/studio';
 import { recordRun } from './budget';
 import {
   type Canvas,
@@ -34,15 +42,18 @@ import {
 } from './comfy';
 import { inWorkspace } from './db';
 import { UserError } from './errors';
+import { startFilm, stopFilm } from './film/run';
 import { type GraphName, graphVersion } from './graphs';
 import { filePath, type StoredFile, storeCover, storeUpload } from './media';
 import { type Origin, signImage, signVideo } from './provenance';
+import { move, newKey } from './queue';
 import { type Product, products, type Shot, shots } from './schema';
 import { finishClip, framesOf, requireFfmpeg } from './video';
 
 /**
  * Черга студії. Усе важливе лежить у таблиці shots, а цей цикл лише веде рядки від «у черзі» до
  * «готово», тож після перезапуску застосунку він підхоплює роботу з того місця, де спинився.
+ * Картинки малює ComfyUI, а ролики за сценаріями застосунок збирає сам: src/server/film/run.ts.
  */
 
 /** Тести ставлять менші паузи, щоб не чекати. */
@@ -73,13 +84,16 @@ const SILENCE_MS = 60_000;
 
 type Task = { shot: Shot; product: Product; parent: Shot | null };
 
-const GRAPH_OF: Record<Exclude<Shot['kind'], 'ad'>, GraphName> = {
+const GRAPH_OF: Record<RemoteKind, GraphName> = {
   cutout: 'cutout',
   scene: 'scene',
   tall: 'scene',
   clip: 'clip',
 };
-const graphOf = ({ kind }: Shot) => GRAPH_OF[kind === 'ad' ? 'scene' : kind];
+function graphOf({ kind }: Shot): GraphName {
+  if (isRemote(kind)) return GRAPH_OF[kind];
+  throw new Error(`Для «${kind}» графа немає: це робить сам застосунок`);
+}
 
 // Під час розробки модулі перезавантажуються: цикл на простір усе одно лишається один.
 const shared = globalThis as typeof globalThis & { adforgeStudio?: Map<string, Promise<void>> };
@@ -107,6 +121,7 @@ export async function resumeStudio(workspaceId: string) {
 
 const parents = alias(shots, 'parents');
 
+/** Ролики стоять у кінці: спершу мають домалюватися їхні кадри. */
 function openTasks(workspaceId: string, limit = 50): Promise<Task[]> {
   return inWorkspace(workspaceId, (tx) =>
     tx
@@ -115,33 +130,21 @@ function openTasks(workspaceId: string, limit = 50): Promise<Task[]> {
       .innerJoin(products, eq(products.id, shots.productId))
       .leftJoin(parents, eq(parents.id, shots.parentId))
       .where(inArray(shots.status, [...OPEN_STATUSES]))
-      .orderBy(asc(shots.createdAt), asc(shots.key))
+      .orderBy(asc(sql`${shots.kind} = 'film'`), asc(shots.createdAt), asc(shots.key))
       .limit(limit),
   );
-}
-
-/** Міняє рядок, лише якщо він ще в очікуваному стані: тим часом роботу могли зупинити. */
-async function move(
-  workspaceId: string,
-  id: string,
-  from: ShotStatus[],
-  changes: Partial<Shot>,
-): Promise<boolean> {
-  const moved = await inWorkspace(workspaceId, (tx) =>
-    tx
-      .update(shots)
-      .set(changes)
-      .where(and(eq(shots.id, id), inArray(shots.status, from)))
-      .returning({ id: shots.id }),
-  );
-  return moved.length > 0;
 }
 
 async function work(workspaceId: string) {
   const clocks = new Map<string, Clock>();
   for (;;) {
-    const tasks = await openTasks(workspaceId);
-    if (tasks.length === 0) return;
+    const open = await openTasks(workspaceId);
+    if (open.length === 0) return;
+    startFilm(
+      workspaceId,
+      open.map(({ shot }) => shot),
+    );
+    const tasks = open.filter(({ shot }) => isRemote(shot.kind));
     const running = tasks.filter(({ shot }) => shot.status === 'running');
     await Promise.all(running.map((task) => watch(workspaceId, task, clocks)));
     const free = Math.max(0, AHEAD - running.length);
@@ -229,9 +232,10 @@ async function send(workspaceId: string, task: Task, clocks: Map<string, Clock>)
   }
 }
 
-/** Спиняє в ComfyUI роботу, яку в нас уже скасовано. */
+/** Спиняє роботу, яку в нас уже скасовано. */
 export async function halt(shot: Shot) {
-  const { id, workspaceId, remoteId, sentAt } = shot;
+  const { id, workspaceId, kind, remoteId, sentAt } = shot;
+  if (kind === 'film') return stopFilm(id);
   // Номера ще немає: робота саме надсилається, і спинить її той, хто надсилає.
   if (!remoteId) return;
   const begun = await stopJob(remoteId).catch(() => null);
@@ -253,7 +257,10 @@ export async function halt(shot: Shot) {
 /** Сервер вимкнено: решта черги чекала б його марно, тож кажемо про це одразу. */
 async function failWaiting(workspaceId: string, error: string) {
   await inWorkspace(workspaceId, (tx) =>
-    tx.update(shots).set({ status: 'failed', error }).where(eq(shots.status, 'waiting')),
+    tx
+      .update(shots)
+      .set({ status: 'failed', error })
+      .where(and(eq(shots.status, 'waiting'), inArray(shots.kind, [...REMOTE_KINDS]))),
   );
 }
 
@@ -304,14 +311,31 @@ async function ending(workspaceId: string, task: Task, result: Uint8Array): Prom
   }
 }
 
-/** Новий стан файла й запис у журнал витрат зберігаються лише разом. */
+/**
+ * Новий стан файла й запис у журнал витрат зберігаються лише разом. Кадр сценарію одразу йде
+ * далі, до готового ролика 9:16: гроші на весь цей шлях відкладено, коли сценарій запускали.
+ */
 async function finish(workspaceId: string, shot: Shot, measured: number | null, end: Ending) {
   await inWorkspace(workspaceId, async (tx) => {
     const run = await recordRun(tx, shot, measured);
-    await tx
+    const [finished] = await tx
       .update(shots)
       .set(end.status === 'done' ? { ...end, ...run } : end)
-      .where(and(eq(shots.id, shot.id), eq(shots.status, 'running')));
+      .where(and(eq(shots.id, shot.id), eq(shots.status, 'running')))
+      .returning({ id: shots.id });
+    const next = finished && end.status === 'done' && shot.scriptId ? nextOf(shot.kind) : null;
+    if (next) {
+      const { productId, ideaId, scriptId, scriptShot, recipe, seed } = shot;
+      const { scene } = recipe;
+      await tx.insert(shots).values({
+        ...{ workspaceId, productId, ideaId, scriptId, scriptShot, seed },
+        parentId: shot.id,
+        kind: next,
+        format: '9x16',
+        recipe: next === 'clip' ? { scene, camera: 'still' } : { scene },
+        key: newKey(),
+      });
+    }
     if (shot.kind === 'cutout' && end.sha256) {
       await tx
         .update(products)
@@ -436,6 +460,3 @@ export async function storeClip(
   const { width, height } = FORMATS[format];
   return { ...file, width, height };
 }
-
-/** Новий ключ потрібен кожному новому запуску: старий ComfyUI міг уже використати. */
-export const newKey = () => randomUUID();

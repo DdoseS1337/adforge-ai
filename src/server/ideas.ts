@@ -60,26 +60,35 @@ async function linkSources(tx: Tx, workspaceId: string, ideaId: string, adNos: n
     .onConflictDoNothing();
 }
 
-export function createIdea(
+type IdeaOptions = { adNos: number[]; author: 'person' | 'claude'; status?: IdeaStatus };
+
+export async function createIdea(
   workspaceId: string,
   input: IdeaInput,
-  options: { adNos: number[]; author: 'person' | 'claude' },
+  options: IdeaOptions,
 ): Promise<number> {
-  return inWorkspace(workspaceId, async (tx) => {
-    const [counter] = await tx
-      .update(workspaces)
-      .set({ ideaCounter: sql`${workspaces.ideaCounter} + 1` })
-      .where(eq(workspaces.id, workspaceId))
-      .returning({ no: workspaces.ideaCounter });
-    if (!counter) throw new Error('Простір не знайдено');
-    const [idea] = await tx
-      .insert(ideas)
-      .values({ ...input, workspaceId, no: counter.no, author: options.author })
-      .returning({ id: ideas.id, no: ideas.no });
-    if (!idea) throw new Error('Ідея не збереглася');
-    await linkSources(tx, workspaceId, idea.id, [...new Set(options.adNos)]);
-    return idea.no;
-  });
+  return (await inWorkspace(workspaceId, (tx) => insertIdea(tx, workspaceId, input, options))).no;
+}
+
+export async function insertIdea(
+  tx: Tx,
+  workspaceId: string,
+  input: IdeaInput,
+  { adNos, author, status }: IdeaOptions,
+): Promise<{ id: string; no: number }> {
+  const [counter] = await tx
+    .update(workspaces)
+    .set({ ideaCounter: sql`${workspaces.ideaCounter} + 1` })
+    .where(eq(workspaces.id, workspaceId))
+    .returning({ no: workspaces.ideaCounter });
+  if (!counter) throw new Error('Простір не знайдено');
+  const [idea] = await tx
+    .insert(ideas)
+    .values({ ...input, workspaceId, no: counter.no, author, status })
+    .returning({ id: ideas.id, no: ideas.no });
+  if (!idea) throw new Error('Ідея не збереглася');
+  await linkSources(tx, workspaceId, idea.id, [...new Set(adNos)]);
+  return idea;
 }
 
 export async function updateIdea(

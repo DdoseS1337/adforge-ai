@@ -8,26 +8,35 @@ import { listAccounts, loadCreatives } from '@/server/creatives';
 import { createIdea } from '@/server/ideas';
 import { listOtherOrders } from '@/server/orders';
 import type { Workspace } from '@/server/schema';
+import { readBrief } from '@/server/scripts';
 import { listProducts, listShots } from '@/server/studio';
 import { DEMO } from '../demo/demo';
 import { addOrders, addResults } from '../demo/results';
+import { addScripts } from '../demo/scripts';
 import { addStudio } from '../demo/studio';
 import { newWorkspace, sampleIdea } from './helpers';
-import { SLOW } from './studio-kit';
 
 const ago = (days: number | undefined) => (days === undefined ? null : addDays(today(), -days));
 
 let workspace: Workspace;
 
-beforeAll(async () => {
-  workspace = await newWorkspace('Демо');
-  for (const { file } of DEMO.account.results) {
+/** Кладе на дошку рекламу демо з розбором, але без картинок: тут вони не потрібні. */
+async function addAds(workspaceId: string, files: string[]) {
+  for (const file of files) {
     const ad = DEMO.ads.find((item) => item.file === file);
     if (!ad?.analysis) throw new Error(`У демо немає реклами ${file} з розбором`);
-    const { no } = await createAd(workspace.id, { startedAt: ago(ad.startedDaysAgo) });
-    await saveAnalysis(workspace.id, no, ad.analysis, 'claude');
-    await updateAd(workspace.id, no, { endedAt: ago(ad.endedDaysAgo) });
+    const { no } = await createAd(workspaceId, { startedAt: ago(ad.startedDaysAgo) });
+    await saveAnalysis(workspaceId, no, ad.analysis, 'claude');
+    await updateAd(workspaceId, no, { endedAt: ago(ad.endedDaysAgo) });
   }
+}
+
+beforeAll(async () => {
+  workspace = await newWorkspace('Демо');
+  await addAds(
+    workspace.id,
+    DEMO.account.results.map(({ file }) => file),
+  );
   await addResults(workspace.id);
   await addOrders(workspace.id);
 });
@@ -90,34 +99,46 @@ describe('Вигадані результати в демо', () => {
   });
 });
 
-it(
-  'студія в демо показує всі свої кроки, а вдруге не додається',
-  async () => {
-    const { id } = await newWorkspace('Демо студії');
-    const idea = sampleIdea({ title: DEMO.studio.mug.idea });
-    const ideaNo = await createIdea(id, idea, { adNos: [], author: 'claude' });
-    expect(await addStudio(id)).toBe(true);
-    expect(await addStudio(id)).toBe(false);
+it('студія в демо показує всі свої кроки, а вдруге не додається', async () => {
+  const { id } = await newWorkspace('Демо студії');
+  const idea = sampleIdea({ title: DEMO.studio.mug.idea });
+  const ideaNo = await createIdea(id, idea, { adNos: [], author: 'claude' });
+  expect(await addStudio(id)).toBe(true);
+  expect(await addStudio(id)).toBe(false);
 
-    expect(await listProducts(id)).toMatchObject([
-      { name: 'Скляна пляшка', seeThrough: true },
-      { name: 'Термокружка «Бір»', seeThrough: false },
-    ]);
-    const files = await listShots(id);
-    const shown = files.map(({ kind, format, verdict, idea: from }) =>
-      [kind, format, verdict, from?.no ?? null].join(' '),
-    );
-    expect(shown).toEqual([
-      `ad 4x5 accepted ${ideaNo}`,
-      `ad 4x5 accepted ${ideaNo}`,
-      `clip 4x5 accepted ${ideaNo}`,
-      `tall 9x16 accepted ${ideaNo}`,
-      `scene 4x5 accepted ${ideaNo}`,
-      `scene 1x1  ${ideaNo}`,
-      'scene 4x5  ',
-      'scene 1x1 rejected ',
-    ]);
-    expect(files.slice(0, 2).map(({ mime }) => mime)).toEqual(['video/mp4', 'image/jpeg']);
-  },
-  SLOW,
-);
+  expect(await listProducts(id)).toMatchObject([
+    { name: 'Скляна пляшка', seeThrough: true },
+    { name: 'Термокружка «Бір»', seeThrough: false },
+  ]);
+  const files = await listShots(id);
+  const shown = files.map(({ kind, format, verdict, idea: from }) =>
+    [kind, format, verdict, from?.no ?? null].join(' '),
+  );
+  expect(shown).toEqual([
+    `ad 4x5 accepted ${ideaNo}`,
+    `ad 4x5 accepted ${ideaNo}`,
+    `clip 4x5 accepted ${ideaNo}`,
+    `tall 9x16 accepted ${ideaNo}`,
+    `scene 4x5 accepted ${ideaNo}`,
+    `scene 1x1  ${ideaNo}`,
+    'scene 4x5  ',
+    'scene 1x1 rejected ',
+  ]);
+  expect(files.slice(0, 2).map(({ mime }) => mime)).toEqual(['video/mp4', 'image/jpeg']);
+
+  // Сценарії спираються на рекламу з дошки, тож без неї не збереглися б.
+  await addAds(id, ['l2', 'l3', 't2', 'p1']);
+  expect(await addScripts(id)).toBe(true);
+  expect(await addScripts(id)).toBe(false);
+  const mug = (await listProducts(id)).find(({ name }) => name === DEMO.studio.mug.name);
+  const { scripts, photos } = await readBrief(id, mug?.id ?? '');
+  expect(photos).toMatchObject([{ label: 'У лісі' }]);
+  expect(scripts.map(({ words }) => words.title)).toEqual([
+    ...['Що за тінь?', 'Чай і негода', 'Руки зайняті'],
+  ]);
+  for (const { verdict, problems, evidence } of scripts) {
+    expect({ verdict, problems, evidence: evidence.length }).toEqual({
+      ...{ verdict: null, problems: [], evidence: 2 },
+    });
+  }
+});

@@ -11,6 +11,7 @@ import { ads, brands } from '@/server/schema';
 import { createWorkspace, listWorkspaces } from '@/server/workspaces';
 import { DEMO } from '../demo/demo';
 import { addOrders, addResults } from '../demo/results';
+import { addScripts } from '../demo/scripts';
 import { addStudio } from '../demo/studio';
 
 /** Наповнює демонстраційний простір. Якщо він уже є, лише додає розділи, яких у ньому бракує. */
@@ -20,6 +21,7 @@ if (existing) {
     (await addResults(existing.id)) && 'результати реклами',
     (await addOrders(existing.id)) && 'замовлення',
     (await addStudio(existing.id)) && 'студію',
+    (await addScripts(existing.id)) && 'сценарії роликів',
   ].filter(Boolean);
   console.log(added.length > 0 ? `Демо вже є, додано: ${added.join(', ')}.` : 'Демо вже є.');
   await db.$client.end();
@@ -77,6 +79,7 @@ for (const { sources, status, author, ...idea } of DEMO.ideas.toReversed()) {
 await addResults(id);
 await addOrders(id);
 await addStudio(id);
+await addScripts(id);
 
 console.log(`Демо готове: ${DEMO.ads.length} реклам. Далі: npm run dev`);
 await db.$client.end();

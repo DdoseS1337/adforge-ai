@@ -20,6 +20,7 @@ import { DIMENSIONS, type Dimension, isValue, type Tags } from '@/domain/taxonom
 import { type IsoDate, runningDays, today } from '@/domain/time';
 import { inWorkspace, type Tx } from './db';
 import { UserError } from './errors';
+import { isUsed } from './files';
 import { deleteFiles, type StoredFile } from './media';
 import {
   ads,
@@ -31,8 +32,6 @@ import {
   ideas,
   media,
   PREVIEW_SIDE,
-  products,
-  shots,
   workspaces,
 } from './schema';
 
@@ -419,19 +418,6 @@ export async function deleteCards(tx: Tx, adIds: string[]): Promise<string[]> {
   const unused: string[] = [];
   for (const { sha256 } of files) if (!(await isUsed(tx, sha256))) unused.push(sha256);
   return unused;
-}
-
-/** Той самий файл може стояти і в рекламі, і в студії: сховище тримає його один раз. */
-export async function isUsed(tx: Tx, sha256: string): Promise<boolean> {
-  const { rows } = await tx.execute<{ used: boolean }>(sql`
-    select exists (select from ${media} where ${media.sha256} = ${sha256})
-      or exists (select from ${shots} where ${shots.sha256} = ${sha256})
-      or exists (
-        select from ${products}
-        where ${sha256} in (${products.photoSha256}, ${products.cutoutSha256})
-      ) as used
-  `);
-  return rows[0]?.used ?? true;
 }
 
 export function findMedia(workspaceId: string, mediaId: string) {

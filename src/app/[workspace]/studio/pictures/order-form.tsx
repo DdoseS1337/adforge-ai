@@ -8,9 +8,9 @@ import { ideaCode } from '@/domain/codes';
 import { FIRST_FORMATS, type FirstFormat, FORMATS, type Prices, quote } from '@/domain/studio';
 import type { ProductCard } from '@/server/studio';
 import { Button, buttonClass, Chip } from '@/ui/controls';
-import { studioUrl } from '@/ui/urls';
+import { picturesUrl } from '@/ui/urls';
 import { useOrder } from '@/ui/use-order';
-import { Products } from './products';
+import { Products } from '../products';
 import { type SceneChoice, Scenes } from './scenes';
 
 const COUNTS = [1, 2, 4];
@@ -19,18 +19,21 @@ const COUNTS = [1, 2, 4];
 export function OrderForm({
   workspace,
   products,
+  startProduct,
   scenes,
   idea,
   prices,
 }: {
   workspace: string;
   products: ProductCard[];
+  /** Товар, з яким сюди прийшли. */
+  startProduct: string | null;
   scenes: [SceneChoice, ...SceneChoice[]];
   idea: { no: number; title: string; scene: string } | null;
   /** null: малювати ще нема чим. */
   prices: Prices | null;
 }) {
-  const [productId, setProductId] = useState<string | null>(null);
+  const [productId, setProductId] = useState(startProduct);
   const [sceneKey, setSceneKey] = useState(scenes[0].key);
   const [formats, setFormats] = useState<FirstFormat[]>(['4x5']);
   const [count, setCount] = useState(2);
@@ -62,7 +65,7 @@ export function OrderForm({
             {idea.scene && <span className="block text-muted">{idea.scene}</span>}
           </p>
           <Link
-            href={studioUrl(workspace)}
+            href={picturesUrl(workspace, { product: product?.id })}
             replace
             scroll={false}
             title="Малювати без ідеї"

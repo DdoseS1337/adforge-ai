@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ import { UserError } from './errors';
  * секунду, а текст накладаємо самі.
  */
 
-const FPS = 30;
+export const FPS = 30;
 
 /** Ролик не зіпсований, просто доробити його тут нема чим. */
 export class NoFfmpeg extends UserError {
@@ -38,20 +38,17 @@ function program(): string {
 }
 
 const execute = promisify(execFile);
+const QUIET = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y'];
 
 export async function ffmpeg(args: string[]): Promise<Buffer> {
   try {
-    const { stdout } = await execute(
-      program(),
-      ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args],
-      {
-        encoding: 'buffer',
-        windowsHide: true,
-        timeout: 120_000,
-        killSignal: 'SIGKILL',
-        maxBuffer: 256 * 1024 * 1024,
-      },
-    );
+    const { stdout } = await execute(program(), [...QUIET, ...args], {
+      encoding: 'buffer',
+      windowsHide: true,
+      timeout: 120_000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 256 * 1024 * 1024,
+    });
     return stdout;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new NoFfmpeg();
@@ -70,12 +67,13 @@ export async function inFolder<T>(work: (folder: string) => Promise<T>): Promise
   try {
     return await work(folder);
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
 /** Файл прийшов ззовні: читаємо його лише як MP4 і не даємо відкривати нічого, крім нього. */
-const READ_MP4 = ['-protocol_whitelist', 'file', '-f', 'mp4'];
+const READ_FILE = ['-protocol_whitelist', 'file', '-f'];
+const READ_MP4 = [...READ_FILE, 'mp4'];
 
 const BT709 = ['-colorspace', '-color_primaries', '-color_trc'].flatMap((name) => [name, 'bt709']);
 const WRITE_MP4 = [
@@ -83,8 +81,15 @@ const WRITE_MP4 = [
   // Повний кадр щосекунди: ролик швидко гортається, а кадри з нього легко дістати.
   ...['-g', String(FPS), '-keyint_min', String(FPS), '-sc_threshold', '0'],
   ...[...BT709, '-color_range', 'tv'],
-  ...['-an', '-map_metadata', '-1', '-movflags', '+faststart'],
+  ...['-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart'],
 ];
+/**
+ * Після стиснення сплески вищі, найбільше на самому початку. З цим запасом звук не хрипить і тоді,
+ * коли стрічка стисне його ще раз.
+ */
+const HEADROOM = 'alimiter=limit=0.84:level=0,afade=t=in:d=0.02';
+const WRITE_SOUND = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2'];
+const TO_YUV = ['scale=out_color_matrix=bt709:out_range=tv', 'format=yuv420p'].join();
 
 type Clip = { video: Buffer; seconds: number };
 
@@ -97,19 +102,20 @@ async function render(video: Uint8Array, filters: string[], layer: Canvas | null
     await writeFile(from, video);
     if (layer) await writeFile(over, await toPng(layer));
     // Змішуємо в RGB: колір у ролику зберігається вдвічі рідше за яскравість, і краї забруднились би.
-    const last = ['scale=out_color_matrix=bt709:out_range=tv', 'format=yuv420p'].join();
     const graph = layer
-      ? `[0:v]${[...filters, 'format=gbrp'].join()}[clip];[clip][1:v]overlay=format=gbrp,${last}`
-      : `[0:v]${[...filters, last].join()}`;
+      ? `[0:v]${[...filters, 'format=gbrp'].join()}[clip];[clip][1:v]overlay=format=gbrp,${TO_YUV}`
+      : `[0:v]${[...filters, TO_YUV].join()}`;
     const report = await ffmpeg([
       ...[...READ_MP4, '-i', from],
       ...(layer ? ['-i', over] : []),
-      ...['-filter_complex', graph, ...WRITE_MP4, '-progress', 'pipe:1', to],
+      ...['-filter_complex', graph, '-an', ...WRITE_MP4, '-progress', 'pipe:1', to],
     ]);
-    const frames = [...report.toString().matchAll(/^frame=(\d+)/gm)].at(-1)?.[1];
-    return { video: await readFile(to), seconds: Number(frames ?? 0) / FPS };
+    return { video: await readFile(to), seconds: secondsIn(report) };
   });
 }
+
+const secondsIn = (report: Buffer) =>
+  Number([...report.toString().matchAll(/^frame=(\d+)/gm)].at(-1)?.[1] ?? 0) / FPS;
 
 /**
  * Доводить ролик моделі до розміру реклами й 30 кадрів на секунду: проміжні кадри змішує із
@@ -152,5 +158,176 @@ export function framesOf(video: Uint8Array, format: Format): Promise<Backdrop[]>
       width,
       height,
     }));
+  });
+}
+
+/** Що програма бачить у файлі. Без вихідного файла вона завжди завершується помилкою. */
+async function describe(input: string[]): Promise<string> {
+  const { stderr } = await execute(program(), ['-hide_banner', '-nostdin', ...input], {
+    windowsHide: true,
+    timeout: 30_000,
+  }).catch((error: { stderr?: string }) => ({ stderr: error.stderr ?? '' }));
+  return stderr;
+}
+
+export const hasSound = async (file: string) =>
+  /Stream #.*: Audio:/.test(await describe([...READ_MP4, '-i', file]));
+
+/** Довше за найдовший кадр сценарію не буває: решту запису відкидаємо. */
+const TAKE_SECONDS = 15;
+
+/** Телефони пишуть у HDR. На звичайному екрані такий запис без перетворення сірий і бляклий. */
+const FROM_HDR = [
+  'zscale=transfer=linear:npl=100',
+  'format=gbrpf32le',
+  'zscale=primaries=bt709',
+  'tonemap=tonemap=hable:desat=0',
+  'zscale=transfer=bt709:matrix=bt709:range=tv',
+  'format=yuv420p',
+];
+
+/**
+ * Доводить відео з телефона до вигляду кадру: 9:16 без полів, 30 кадрів на секунду, звичайні
+ * кольори. Місце зйомки й модель телефона, записані у файлі, зникають.
+ */
+export function finishTake(video: Uint8Array, mime: string): Promise<Clip> {
+  const { width, height } = FORMATS['9x16'];
+  return inFolder(async (folder) => {
+    const from = path.join(folder, 'take');
+    const to = path.join(folder, 'ready.mp4');
+    await writeFile(from, video);
+    const input = [...READ_FILE, mime === 'video/webm' ? 'matroska' : 'mp4', '-i', from];
+    const about = await describe(input);
+    const filters = [
+      ...(/arib-std-b67|smpte2084/.test(about) ? FROM_HDR : []),
+      `fps=${FPS}`,
+      `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos`,
+      `crop=${width}:${height}`,
+      'setsar=1',
+      TO_YUV,
+    ];
+    const report = await ffmpeg([
+      ...['-t', String(TAKE_SECONDS), ...input],
+      ...['-map', '0:v:0', '-map', '0:a:0?', '-vf', filters.join()],
+      ...[...WRITE_MP4, ...WRITE_SOUND, '-progress', 'pipe:1', to],
+    ]);
+    return { video: await readFile(to), seconds: secondsIn(report) };
+  });
+}
+
+/** Запускає програму, з якою обмінюємося кадрами на ходу: увесь ролик у памʼять не вмістився б. */
+function open(args: string[], signal?: AbortSignal) {
+  // Без цієї позначки збірка тягнула б за програмою, шлях якої відомий лише в роботі, увесь проєкт.
+  const child = spawn(/* turbopackIgnore: true */ program(), [...QUIET, ...args], {
+    windowsHide: true,
+    stdio: 'pipe',
+  });
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    errors += chunk;
+  });
+  // Про закритий вхід розкаже сама програма, коли завершиться.
+  child.stdin.on('error', () => {});
+  const kill = () => child.kill('SIGKILL');
+  signal?.addEventListener('abort', kill, { once: true });
+  const closed = new Promise<void>((resolve, reject) => {
+    child.on('error', (error: NodeJS.ErrnoException) =>
+      reject(error.code === 'ENOENT' ? new NoFfmpeg() : error),
+    );
+    child.on('close', (code) => {
+      signal?.removeEventListener('abort', kill);
+      if (signal?.aborted) reject(signal.reason);
+      else if (code === 0) resolve();
+      else reject(new Error(`FFmpeg спинився: ${errors.trim().slice(0, 600)}`));
+    });
+  });
+  // Помилку прочитає той, хто чекає на кінець. До того часу вона не має зупинити застосунок.
+  const ended = closed.catch(() => {});
+  /** Спиняє й чекає, доки програма справді завершиться: доти Windows не віддає її файлів. */
+  const stop = async () => {
+    kill();
+    await ended;
+  };
+  return { child, stop, closed };
+}
+
+/**
+ * Кадри готового файла по одному, у порядку показу. Памʼять під кадр спільна: до наступного кадру
+ * попередній треба встигнути намалювати.
+ */
+export async function* readFrames(
+  file: string,
+  format: Format,
+  signal?: AbortSignal,
+): AsyncGenerator<Buffer, void> {
+  const { width, height } = FORMATS[format];
+  const { child, stop, closed } = open(
+    [
+      ...[...READ_MP4, '-i', file, '-an', '-vf', `scale=${width}:${height}`],
+      ...['-sws_flags', 'accurate_rnd+full_chroma_int'],
+      ...['-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
+    ],
+    signal,
+  );
+  const frame = Buffer.allocUnsafe(width * height * 4);
+  let filled = 0;
+  try {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      let read = 0;
+      while (read < chunk.length) {
+        const copied = chunk.copy(frame, filled, read);
+        read += copied;
+        filled += copied;
+        if (filled < frame.length) continue;
+        filled = 0;
+        yield frame;
+      }
+    }
+    await closed;
+  } finally {
+    await stop();
+  }
+}
+
+/** Відео, звук якого чути в ролику, і мить, коли воно починається. */
+export type Voice = { file: string; at: number; seconds: number };
+
+/** Складає ролик із кадрів, які малюються на ходу, і звуку. */
+export function writeFilm(
+  frames: AsyncIterable<Uint8Array>,
+  { format, sound, voices }: { format: Format; sound: Uint8Array; voices: Voice[] },
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const { width, height } = FORMATS[format];
+  return inFolder(async (folder) => {
+    const music = path.join(folder, 'sound.wav');
+    const to = path.join(folder, 'film.mp4');
+    await writeFile(music, sound);
+    const heard = voices.map(
+      ({ at, seconds }, index) =>
+        `[${index + 2}:a]atrim=0:${seconds},asetpts=PTS-STARTPTS,aresample=48000,adelay=${Math.round(at * 1000)}:all=1[v${index}]`,
+    );
+    const together = `[1:a]${voices.map((_, index) => `[v${index}]`).join('')}amix=inputs=${voices.length + 1}:normalize=0:duration=first,${HEADROOM}[sound]`;
+    const { child, stop, closed } = open(
+      [
+        ...['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`],
+        ...['-r', String(FPS), '-i', 'pipe:0', '-i', music],
+        ...voices.flatMap(({ file }) => [...READ_MP4, '-i', file]),
+        ...['-filter_complex', [`[0:v]${TO_YUV}[picture]`, ...heard, together].join(';')],
+        ...['-map', '[picture]', '-map', '[sound]', ...WRITE_MP4, ...WRITE_SOUND, to],
+      ],
+      signal,
+    );
+    try {
+      for await (const frame of frames) {
+        const failure = await new Promise((settle) => child.stdin.write(frame, settle));
+        if (failure) break;
+      }
+      child.stdin.end();
+      await closed;
+    } finally {
+      await stop();
+    }
+    return readFile(to);
   });
 }

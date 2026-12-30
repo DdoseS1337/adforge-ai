@@ -12,7 +12,7 @@ import { Confirm } from '@/ui/confirm';
 import { Button, buttonClass, Select } from '@/ui/controls';
 import { CopyButton } from '@/ui/copy-button';
 import { EditableText } from '@/ui/editable';
-import { boardUrl, studioUrl } from '@/ui/urls';
+import { boardUrl, picturesUrl } from '@/ui/urls';
 import { useAction } from '@/ui/use-action';
 
 const FIELDS: { name: keyof IdeaInput; label: string; hint: string }[] = [
@@ -97,7 +97,7 @@ export function IdeaPanel({
         ))}
 
         <Link
-          href={studioUrl(workspace, { idea: idea.no })}
+          href={picturesUrl(workspace, { idea: idea.no })}
           className={`${buttonClass({ tone: 'primary' })} justify-self-start`}
         >
           <Camera aria-hidden />

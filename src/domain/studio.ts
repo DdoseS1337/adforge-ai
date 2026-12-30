@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { ideaCode } from './codes';
+import type { Script } from './script';
 import { latin } from './slug';
 
 /** Формати реклами. З 1:1 і 4:5 починаємо, а 9:16 домальовуємо навколо прийнятої 4:5. */
@@ -15,11 +16,29 @@ export const FIRST_FORMATS = ['4x5', '1x1'] as const satisfies Format[];
 export type FirstFormat = (typeof FIRST_FORMATS)[number];
 
 /**
- * Що робить студія: вирізає товар із фото, ставить його в сцену, домальовує до 9:16, оживляє
- * або накладає текст. Останнє застосунок робить сам, решту малює ComfyUI.
+ * Що робить студія: вирізає товар із фото, ставить його в сцену, домальовує до 9:16, оживляє,
+ * накладає текст, приймає відео з телефона для сценарію (take) або складає за ним цілий ролик
+ * (film). Перші чотири малює ComfyUI, решту застосунок робить сам.
  */
-export const SHOT_KINDS = ['cutout', 'scene', 'tall', 'clip', 'ad'] as const;
+export const SHOT_KINDS = ['cutout', 'scene', 'tall', 'clip', 'ad', 'take', 'film'] as const;
 export type ShotKind = (typeof SHOT_KINDS)[number];
+
+/** Те, що малює ComfyUI, а отже, коштує грошей. */
+export const REMOTE_KINDS = ['cutout', 'scene', 'tall', 'clip'] as const satisfies ShotKind[];
+export type RemoteKind = (typeof REMOTE_KINDS)[number];
+
+export const isRemote = (kind: ShotKind): kind is RemoteKind =>
+  (REMOTE_KINDS as readonly ShotKind[]).includes(kind);
+
+/** Що ComfyUI малює після цього файла сам, коли робить кадр для сценарію: аж до ролика 9:16. */
+const NEXT: Partial<Record<ShotKind, RemoteKind>> = { scene: 'tall', tall: 'clip' };
+export const nextOf = (kind: ShotKind) => NEXT[kind] ?? null;
+
+/** Усе, що намалюється з одного замовлення. Поза сценарієм кожен крок вирішує людина. */
+export function pathOf(kind: ShotKind, forScript: boolean): ShotKind[] {
+  const next = forScript ? nextOf(kind) : null;
+  return next ? [kind, ...pathOf(next, true)] : [kind];
+}
 
 /** Ролик, із текстом чи без. */
 export const isVideo = ({ mime }: { mime: string | null }) => mime?.startsWith('video/') ?? false;
@@ -138,6 +157,18 @@ export type Recipe = {
   scene?: Scene;
   camera?: Camera;
   text?: AdText;
+  /** Ролик за сценарієм: слова сценарію на той час і файл кожного кадру. */
+  film?: FilmRecipe;
+  /** Скільки секунд триває відео з телефона. */
+  length?: number;
+};
+
+export type FilmRecipe = {
+  script: Script;
+  /** Файли кадрів по черзі. null: кадр намалював сам застосунок. */
+  files: (string | null)[];
+  /** Номери кадрів, замість яких стоїть ескіз. Поки вони є, це чернетка. */
+  sketches: number[];
 };
 
 /** Номер замовлення складає сторінка: за ним той самий натиск двічі не спрацює. */
@@ -156,6 +187,8 @@ export const TYPICAL_SECONDS: Record<ShotKind, number> = {
   tall: 6,
   clip: 78,
   ad: 0,
+  take: 0,
+  film: 0,
 };
 
 /** «8 с», «1 хв 20 с», «12 хв». */
@@ -202,12 +235,18 @@ export const overLimit = (cost: number, left: number | null): string | null =>
     ? null
     : `Не вміщається в ліміт: лишилося ${leftLabel(left)}, а треба ≈${costLabel(cost, Math.ceil)}.`;
 
+export type Quote = { text: string; fits: boolean };
+
 /** Що написати біля кнопки: «≈10 с, ≈0,01 $» або чому замовити не можна. */
-export function quote(prices: Prices, kind: ShotKind, files = 1): { text: string; fits: boolean } {
-  const cost = priceOf(prices, Array<ShotKind>(files).fill(kind));
+export const quote = (prices: Prices, kind: ShotKind, files = 1) =>
+  quoteAll(prices, Array<ShotKind>(files).fill(kind));
+
+/** Те саме для замовлення з різних файлів. */
+export function quoteAll(prices: Prices, kinds: ShotKind[]): Quote {
+  const cost = priceOf(prices, kinds);
   const refusal = overLimit(cost, prices.left);
   if (refusal) return { text: refusal, fits: false };
-  const time = `≈${durationLabel(prices.seconds[kind] * files)}`;
+  const time = `≈${durationLabel(kinds.reduce((sum, kind) => sum + prices.seconds[kind], 0))}`;
   return { text: prices.usdPerHour === null ? time : `${time}, ≈${costLabel(cost)}`, fits: true };
 }
 

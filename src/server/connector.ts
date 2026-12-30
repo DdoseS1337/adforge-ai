@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { inParts } from '@/domain/parts';
-import { cliFolder, explain, readAnswer, runCli } from './cli';
+import { blocksOf, type Content, cliFolder, explain, readAnswer, runCli } from './cli';
 import { courierPrompt } from './prompts';
 
 /**
@@ -91,24 +91,8 @@ const serverOf = ({ title }: Connector) =>
 
 const plainName = (tool: string) => tool.replace(/[^\w-]/g, '_');
 
-type Content = string | { text?: string }[];
-
 const textOf = (content: Content) =>
   typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('');
-
-type StreamBlock =
-  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
-  | { type: 'tool_result'; tool_use_id: string; content: Content }
-  | { type: 'text' | 'thinking' };
-
-function blocksOf(line: string): StreamBlock[] {
-  try {
-    const content = JSON.parse(line).message?.content;
-    return Array.isArray(content) ? content : [];
-  } catch {
-    return [];
-  }
-}
 
 /** Чи модель передала саме ці параметри: зайвий фільтр або інша дата змінили б відповідь. */
 function isSame(

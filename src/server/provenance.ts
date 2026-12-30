@@ -2,7 +2,7 @@ import sharp from 'sharp';
 
 /**
  * Файли від ComfyUI несуть у собі весь граф і опис. Перш ніж зберегти, прибираємо це й ставимо
- * міжнародну позначку IPTC, що картинку створила або домалювала модель.
+ * міжнародну позначку IPTC: що саме тут намалювала модель.
  */
 
 const SOURCE_TYPES = {
@@ -10,6 +10,8 @@ const SOURCE_TYPES = {
   mixed: 'compositeWithTrainedAlgorithmicMedia',
   /** Намальовано все, разом із товаром. */
   drawn: 'trainedAlgorithmicMedia',
+  /** Складено зі справжніх фото й відео: модель тут нічого не малювала. */
+  composed: 'composite',
 } as const;
 export type Origin = keyof typeof SOURCE_TYPES;
 

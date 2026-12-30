@@ -1,9 +1,11 @@
 import { count, eq, inArray, sql } from 'drizzle-orm';
 import {
   costOf,
+  isRemote,
   OPEN_STATUSES,
   overLimit,
   type Prices,
+  pathOf,
   priceOf,
   type ShotKind,
   type ShotStatus,
@@ -51,11 +53,12 @@ async function readJournal(tx: Tx) {
 
 async function budgetOf(tx: Tx, workspaceId: string): Promise<Budget> {
   const { seconds, spent } = await readJournal(tx);
+  const forScript = sql<boolean>`${shots.scriptId} is not null`;
   const held = await tx
-    .select({ kind: shots.kind, files: count() })
+    .select({ kind: shots.kind, forScript, files: count() })
     .from(shots)
     .where(inArray(shots.status, HOLDING))
-    .groupBy(shots.kind);
+    .groupBy(shots.kind, forScript);
   const [workspace] = await tx
     .select({ limit: workspaces.studioLimitUsd })
     .from(workspaces)
@@ -63,7 +66,10 @@ async function budgetOf(tx: Tx, workspaceId: string): Promise<Budget> {
   const usdPerHour = engineOf()?.usdPerHour ?? null;
   const limit = workspace?.limit == null ? null : Math.round(workspace.limit * 1_000_000);
   const prices: Prices = { seconds, usdPerHour, left: null };
-  const reserved = held.reduce((sum, { kind, files }) => sum + files * priceOf(prices, [kind]), 0);
+  const reserved = held.reduce(
+    (sum, { kind, forScript, files }) => sum + files * priceOf(prices, pathOf(kind, forScript)),
+    0,
+  );
   const left = limit === null || usdPerHour === null ? null : limit - spent - reserved;
   return { ...prices, left, spent, reserved, limit };
 }
@@ -75,10 +81,11 @@ export const readBudget = (workspaceId: string): Promise<Budget> =>
  * Не дає замовленню вийти за ліміт. Викликаємо, коли воно вже в черзі, у тій самій транзакції:
  * відмова скасує його цілком. Рядок простору беремо під замок, щоб два замовлення водночас не
  * поділили той самий залишок. Звичайний `for update` тут не годиться: сусіднє замовлення вже тримає
- * цей рядок своїм зовнішнім ключем, і обидва чекали б одне на одного.
+ * цей рядок своїм зовнішнім ключем, і обидва чекали б одне на одного. Те, що застосунок робить
+ * сам, нічого не коштує, тож на ліміт не зважає.
  */
 export async function requireBudget(tx: Tx, workspaceId: string, ordered: ShotKind[]) {
-  if (ordered.length === 0) return;
+  if (!ordered.some(isRemote)) return;
   await tx
     .select({ id: workspaces.id })
     .from(workspaces)

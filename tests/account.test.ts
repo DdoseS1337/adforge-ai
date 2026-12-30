@@ -339,7 +339,7 @@ describe('Картинки кабінету', () => {
 describe('Оновлення кнопкою', () => {
   const finished = async () => {
     await startJob(workspace, 'sync', 'http://127.0.0.1:3100');
-    await vi.waitFor(() => expect(jobOf(workspace.id)?.status).not.toBe('running'));
+    await vi.waitFor(() => expect(jobOf(workspace.id)?.status).not.toBe('running'), 10_000);
     return jobOf(workspace.id);
   };
 

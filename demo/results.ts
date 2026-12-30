@@ -9,7 +9,7 @@ import { crmOf, linkCrm } from '@/server/crm';
 import { inWorkspace } from '@/server/db';
 import { replaceOrders } from '@/server/orders';
 import { accountAds, adAccounts, adDays, creatives, crms } from '@/server/schema';
-import { DEMO, type DemoResult } from './demo';
+import { cardOf, DEMO, type DemoResult } from './demo';
 
 const IMPRESSIONS_PER_HRYVNIA = 7;
 const CHECK = 890;
@@ -51,9 +51,7 @@ export async function addResults(workspaceId: string): Promise<boolean> {
   const cards = await listAds(workspaceId);
   await inWorkspace(workspaceId, async (tx) => {
     for (const result of DEMO.account.results) {
-      // Номер картки залежить від того, що ще додали в демо, а підсумок розбору в кожної свій.
-      const { analysis } = DEMO.ads.find(({ file }) => file === result.file) ?? {};
-      const card = cards.find(({ summary }) => summary !== null && summary === analysis?.summary);
+      const card = cardOf(cards, result.file);
       const since = card?.startedAt;
       if (!card || !since || since > until) continue;
 

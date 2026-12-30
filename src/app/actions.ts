@@ -15,6 +15,8 @@ import {
 } from '@/domain/links';
 import { parseMoney } from '@/domain/money';
 import { isReading } from '@/domain/order-query';
+import { RULES, type RulesKey } from '@/domain/rules';
+import { captionSchema, SCRIPT_REASONS, type ScriptReason, scriptSchema } from '@/domain/script';
 import {
   adTextSchema,
   batchSchema,
@@ -43,6 +45,14 @@ import { describeScene } from '@/server/describe';
 import { databaseCode, UserError } from '@/server/errors';
 import { createIdea, deleteIdea, updateIdea } from '@/server/ideas';
 import type { Workspace } from '@/server/schema';
+import {
+  deleteProductPhoto,
+  judgeScript,
+  launchScript,
+  redrawFrame,
+  requireWords,
+  updateScript,
+} from '@/server/scripts';
 import {
   addScene,
   cutProduct,
@@ -311,10 +321,19 @@ export async function deleteIdeaAction(slug: string, no: number) {
 
 const thisApp = async () => `http://${(await headers()).get('host')}`;
 
-export async function startJobAction(slug: string, task: Task) {
+export async function startJobAction(slug: string, task: Exclude<Task, 'scripts'>) {
   return run(slug, async (workspace) => {
     const known = z.enum(['analyze', 'ideas', 'collect', 'sync']).parse(task);
     await startJob(workspace, known, await thisApp());
+  });
+}
+
+/** Доручає Claude написати сценарії для товару. Без опису й ціни йому нема на що спертися. */
+export async function writeScriptsAction(slug: string, productId: string) {
+  return run(slug, async (workspace) => {
+    const id = z.uuid().parse(productId);
+    await requireWords(workspace.id, id);
+    await startJob(workspace, 'scripts', await thisApp(), id);
   });
 }
 
@@ -416,6 +435,13 @@ const productChanges = z
     name: z.string().trim().min(1, 'Впиши назву товару.').max(80),
     phrase: phraseSchema,
     seeThrough: z.boolean(),
+    price: z.string().trim().max(40, 'Ціна задовга: до 40 знаків.'),
+    link: z.union(
+      [z.literal(''), z.url({ protocol: /^https?$/ }).max(500)],
+      'Потрібна повна адреса сторінки, наприклад https://shop.example/tovar.',
+    ),
+    about: z.string().trim().max(6000, 'Опис задовгий: до 6000 знаків.'),
+    rules: z.enum(Object.keys(RULES) as [RulesKey]),
   })
   .partial()
   .strict();
@@ -441,6 +467,59 @@ export async function cutProductAction(slug: string, id: string) {
 
 export async function deleteProductAction(slug: string, id: string) {
   return run(slug, (workspace) => deleteProduct(workspace.id, z.uuid().parse(id)));
+}
+
+export async function deleteProductPhotoAction(slug: string, id: string) {
+  return run(slug, (workspace) => deleteProductPhoto(workspace.id, z.uuid().parse(id)));
+}
+
+const scriptVerdict = z.discriminatedUnion('verdict', [
+  z.object({ verdict: z.enum(['chosen']).nullable(), reason: z.null() }),
+  z.object({
+    verdict: z.literal('rejected'),
+    reason: z.enum(Object.keys(SCRIPT_REASONS) as [ScriptReason]),
+  }),
+]);
+
+export async function judgeScriptAction(
+  slug: string,
+  id: string,
+  input: z.input<typeof scriptVerdict>,
+) {
+  return run(slug, (workspace) =>
+    judgeScript(workspace.id, z.uuid().parse(id), scriptVerdict.parse(input)),
+  );
+}
+
+const frame = z.number().int().min(0).max(5);
+const scriptChanges = z
+  .object({
+    shot: z.object({ index: frame, text: captionSchema }),
+    ad: scriptSchema.shape.ad,
+  })
+  .partial()
+  .strict();
+
+export async function updateScriptAction(
+  slug: string,
+  id: string,
+  input: z.input<typeof scriptChanges>,
+) {
+  return run(slug, (workspace) =>
+    updateScript(workspace.id, z.uuid().parse(id), scriptChanges.parse(input)),
+  );
+}
+
+export async function launchScriptAction(slug: string, id: string, batch: string) {
+  return run(slug, (workspace) =>
+    launchScript(workspace.id, z.uuid().parse(id), batchSchema.parse(batch)),
+  );
+}
+
+export async function redrawFrameAction(slug: string, id: string, index: number, batch: string) {
+  return run(slug, (workspace) =>
+    redrawFrame(workspace.id, z.uuid().parse(id), frame.parse(index), batchSchema.parse(batch)),
+  );
 }
 
 /** Складає сцену з побажання через Claude і зберігає її поруч із готовими. */
@@ -506,8 +585,9 @@ export async function dropBrokenAction(slug: string, ids: string[]) {
   return run(slug, (workspace) => dropBroken(workspace.id, shotIds.parse(ids)));
 }
 
-export async function stopShotsAction(slug: string) {
-  return run(slug, (workspace) => stopShots(workspace.id));
+/** Зупиняє все, що ще не готове, або лише один сценарій. */
+export async function stopShotsAction(slug: string, scriptId?: string) {
+  return run(slug, (workspace) => stopShots(workspace.id, z.uuid().optional().parse(scriptId)));
 }
 
 const verdict = z.discriminatedUnion('verdict', [

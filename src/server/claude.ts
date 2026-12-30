@@ -3,18 +3,19 @@ import path from 'node:path';
 import { awaitsAnalysis } from '@/domain/ad';
 import { closingWords } from '@/domain/answer';
 import { inParts } from '@/domain/parts';
+import { SCRIPTS_AT_ONCE } from '@/domain/script';
 import { plural } from '@/domain/time';
 import { type Report, syncAccount } from './account';
 import { listAds } from './ads';
 import { listBrands } from './brands';
-import { cliFolder, explain, readAnswer, runCli } from './cli';
+import { blocksOf, cliFolder, explain, readAnswer, runCli } from './cli';
 import { QUESTIONS_PER_RUN } from './connector';
 import { listAccounts } from './creatives';
 import { crmOf, syncOrders } from './crm';
 import { databaseCode } from './errors';
 import { listIdeas } from './ideas';
 import { askLibrary, saveLibrary } from './library';
-import { analyzePrompt, ideasPrompt } from './prompts';
+import { analyzePrompt, ideasPrompt, scriptsPrompt } from './prompts';
 import type { Workspace } from './schema';
 
 /**
@@ -24,10 +25,12 @@ import type { Workspace } from './schema';
  * Для розгорнутого сервісу цей шлях не годиться: там розбір піде через API з власним ключем.
  */
 
-export type Task = 'analyze' | 'ideas' | 'collect' | 'sync';
+export type Task = 'analyze' | 'ideas' | 'collect' | 'sync' | 'scripts';
 
 export type Job = {
   task: Task;
+  /** Товар, для якого пишуться сценарії. */
+  product: string | null;
   status: 'running' | 'done' | 'failed';
   /** Скільки реклам, ідей або брендів зроблено і скільки всього. null, якщо наперед невідомо. */
   done: number;
@@ -46,6 +49,15 @@ const TOOLS = {
     'list_ads',
     'get_ad',
     'add_idea',
+  ],
+  scripts: [
+    'get_product',
+    'list_brands',
+    'get_results',
+    'get_insights',
+    'list_ads',
+    'get_ad',
+    'save_script',
   ],
 };
 
@@ -67,7 +79,12 @@ const withPage = async (workspaceId: string) =>
   );
 
 /** Повертається одразу: хід роботи видно через jobOf, а результати через дані простору. */
-export async function startJob(workspace: Workspace, task: Task, origin: string): Promise<Job> {
+export async function startJob(
+  workspace: Workspace,
+  task: Task,
+  origin: string,
+  product: string | null = null,
+): Promise<Job> {
   const current = jobOf(workspace.id);
   if (current?.status === 'running') return current;
 
@@ -76,8 +93,12 @@ export async function startJob(workspace: Workspace, task: Task, origin: string)
     ideas: () => null,
     collect: async () => (await withPage(workspace.id)).length,
     sync: () => null,
+    scripts: () => SCRIPTS_AT_ONCE,
   }[task];
-  const job: Job = { task, status: 'running', done: 0, total: await total(), message: null };
+  const job: Job = {
+    ...{ task, product, status: 'running', done: 0, message: null },
+    total: await total(),
+  };
   jobs.set(workspace.id, job);
 
   WORK[task](workspace, job, origin).then(
@@ -130,6 +151,36 @@ async function suggest(workspace: Workspace, job: Job, origin: string): Promise<
   const closing = closingWords(answer);
   if (job.done <= 0) throw new Error(closing || 'Claude не додав жодної ідеї. Спробуй ще раз.');
   return `Додано ${job.done} ${plural(job.done, 'ідею', 'ідеї', 'ідей')}. ${closing}`.trim();
+}
+
+/** Захід, у якому Claude за проханням із кнопки саме пише сценарії цього товару. */
+export function writingFor(workspaceId: string, product: string): Job | null {
+  const job = jobOf(workspaceId);
+  const writes = job?.task === 'scripts' && job.status === 'running' && job.product === product;
+  return writes ? job : null;
+}
+
+async function write(workspace: Workspace, job: Job, origin: string): Promise<string> {
+  const { product } = job;
+  if (!product) throw new Error('Обери товар, для якого писати сценарії.');
+  job.message = 'Claude читає опис товару, твої цифри й рекламу на дошці.';
+  const prompt = scriptsPrompt(workspace.slug, product);
+  const onTool = (tool: string) => {
+    if (tool === 'get_ad') job.message = 'Claude подивився рекламу й пише перший сценарій.';
+  };
+  const answer = await runClaude(prompt, TOOLS.scripts, origin, {
+    flags: WRITER,
+    onTool,
+  }).catch((error: unknown) => {
+    // Збережене лишається, навіть якщо захід обірвався на пів дорозі.
+    if (job.done === 0) throw error;
+    return `Готово ${job.done} із ${SCRIPTS_AT_ONCE}. Далі не вийшло: ${reasonOf(error)}`;
+  });
+  const closing = closingWords(answer);
+  if (job.done === 0) {
+    throw new Error(closing || 'Claude не зберіг жодного сценарію. Спробуй ще раз.');
+  }
+  return closing;
 }
 
 /** Питає Meta про кожен бренд, чию сторінку знаємо, і звіряє відповіді з дошкою. */
@@ -198,9 +249,24 @@ async function sync(workspace: Workspace, job: Job): Promise<string> {
   return summary;
 }
 
-const WORK = { analyze, ideas: suggest, collect, sync };
+const WORK = { analyze, ideas: suggest, collect, sync, scripts: write };
 
-async function runClaude(prompt: string, tools: string[], origin: string): Promise<string> {
+const SERVER = 'mcp__adforge__';
+
+/**
+ * Хто пише сценарії. Без цього модель обирає сама програма Claude Code, а давно не оновлена бере
+ * стару: на ній сценарії не встигли й за 20 хвилин, а ця пише перший приблизно за хвилину.
+ */
+const WRITER = ['--model', 'claude-opus-5-6', '--effort', 'medium'];
+
+type RunOptions = { flags?: string[]; onTool?: (tool: string) => void };
+
+async function runClaude(
+  prompt: string,
+  tools: string[],
+  origin: string,
+  { flags = [], onTool = () => {} }: RunOptions = {},
+): Promise<string> {
   const folder = await cliFolder();
   const config = path.join(folder, 'mcp.json');
   await writeFile(
@@ -210,8 +276,9 @@ async function runClaude(prompt: string, tools: string[], origin: string): Promi
 
   const args = [
     '--print',
+    '--verbose',
     '--output-format',
-    'json',
+    'stream-json',
     '--no-session-persistence',
     '--disable-slash-commands',
     '--setting-sources',
@@ -222,13 +289,24 @@ async function runClaude(prompt: string, tools: string[], origin: string): Promi
     '--tools',
     '',
     '--allowedTools',
-    tools.map((tool) => `mcp__adforge__${tool}`).join(','),
+    tools.map((tool) => SERVER + tool).join(','),
     '--permission-mode',
     'dontAsk',
+    ...flags,
   ];
 
-  const { code, output, errors } = await runCli(args, { cwd: folder, input: prompt });
-  const answer = readAnswer(output);
+  const { code, output, errors } = await runCli(args, {
+    cwd: folder,
+    input: prompt,
+    onLine: (line) => {
+      for (const block of blocksOf(line)) {
+        if (block.type === 'tool_use') onTool(block.name.replace(SERVER, ''));
+      }
+      return false;
+    },
+  });
+  const last = output.trimEnd().split('\n').at(-1) ?? '';
+  const answer = readAnswer(last);
   if (code === 0 && answer && !answer.failed) return answer.text;
-  throw new Error(explain(answer?.text || errors || output, code));
+  throw new Error(explain(answer?.text || errors || last, code));
 }

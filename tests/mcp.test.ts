@@ -1,49 +1,37 @@
 import { randomUUID } from 'node:crypto';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import type { Client } from '@modelcontextprotocol/client';
 import sharp from 'sharp';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { POST } from '@/app/mcp/route';
+import type { Script } from '@/domain/script';
 import { createAd, getAd, listAds } from '@/server/ads';
 import { storeUpload } from '@/server/media';
 import type { Workspace } from '@/server/schema';
+import { addProductPhoto, judgeScript, readBrief } from '@/server/scripts';
 import { readAdImage } from '@/server/site';
+import { addProduct, updateProduct } from '@/server/studio';
 import { createWorkspace } from '@/server/workspaces';
+import { productPhoto } from './fake-comfy';
 import { sampleAnalysis } from './helpers';
+import { callTool, connect } from './mcp-client';
+import { PRODUCT, withShots } from './sample-script';
 
 vi.mock('@/server/site', async (original) => ({
   ...(await original<typeof import('@/server/site')>()),
   readAdImage: vi.fn(),
 }));
 
-type Block = { type: string; text?: string; mimeType?: string };
-
 let client: Client;
 let workspace: Workspace;
 
 beforeAll(async () => {
   workspace = await createWorkspace({ name: `MCP ${randomUUID().slice(0, 8)}` });
-  client = new Client({ name: 'test', version: '1.0.0' });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3100/mcp'), {
-      fetch: (url, init) => POST(new Request(url, init)),
-    }),
-  );
+  client = await connect();
 });
 
 afterAll(() => client.close());
 
-async function call(name: string, args: Record<string, unknown> = {}) {
-  const result = await client.callTool({
-    name,
-    arguments: { workspace: workspace.slug, ...args },
-  });
-  const content = result.content as Block[];
-  return {
-    failed: result.isError === true,
-    content,
-    text: content.map((block) => block.text ?? '').join('\n'),
-  };
-}
+const call = (name: string, args: Record<string, unknown> = {}) =>
+  callTool(client, name, { workspace: workspace.slug, ...args });
 
 const picture = (background: string) =>
   sharp({ create: { width: 80, height: 100, channels: 3, background } })
@@ -59,12 +47,14 @@ describe('Claude працює з дошкою через MCP', () => {
       'add_idea',
       'get_ad',
       'get_insights',
+      'get_product',
       'get_results',
       'list_ads',
       'list_brands',
       'list_ideas',
       'list_workspaces',
       'save_analysis',
+      'save_script',
     ]);
   });
 
@@ -203,5 +193,55 @@ describe('Claude працює з дошкою через MCP', () => {
     }).catch((error: Error) => ({ failed: true, text: error.message }));
     expect(result.failed).toBe(true);
     expect(result.text).toContain('потрібен доказ');
+  });
+});
+
+describe('Claude пише сценарії через MCP', () => {
+  let productId: string;
+
+  beforeAll(async () => {
+    productId = await addProduct(workspace.id, {
+      name: PRODUCT.name,
+      photo: await productPhoto(),
+    });
+    const { price, about } = PRODUCT;
+    await updateProduct(workspace.id, productId, { price, about, rules: 'medical' });
+    await addProductPhoto(workspace.id, productId, {
+      label: 'Кришка',
+      photo: await productPhoto({ hue: 60 }),
+    });
+  });
+
+  it('товар бачить з описом, правилами категорії й підписаними фото', async () => {
+    expect((await call('get_product')).text).toBe(`Термокружка | 1 290 грн | ${productId}`);
+    const { content, text } = await call('get_product', { product: 'термокружка' });
+    expect(text).toContain('Ціна: 1 290 грн');
+    expect(text).toContain('Категорія: Медичні вироби.');
+    expect(text).toContain('- обіцяти результат');
+    expect(text).toContain('Підписи фото: Товар, Кришка.');
+    expect(text).toContain('ComfyUI не підключено');
+    expect(text).toContain('Сценаріїв ще не було.');
+    expect(content.filter(({ type }) => type === 'image')).toHaveLength(2);
+    expect((await call('get_product', { product: 'Чайник' })).text).toContain('Є: Термокружка');
+  });
+
+  it('хибний сценарій вертається зі списком зауважень, а виправлений зберігається', async () => {
+    const ready = withShots({ 4: { seconds: 4 } });
+    const save = (script: Script) => call('save_script', { product: productId, script });
+    const evidence = [{ ad: 1, takes: 'Ціна в кадрі' }];
+    const wrong = await save({ ...ready, evidence, ad: { title: 'Рятує ранок', text: 'Тепло.' } });
+    expect(wrong.failed).toBe(true);
+    expect(wrong.text).toContain('Не збережено');
+    expect(wrong.text).toContain('- слово, якого в цій рекламі бути не може');
+    expect((await call('get_product', { product: productId })).text).toContain('ще не було');
+
+    const saved = { failed: false, text: 'Збережено «Що це за тінь».' };
+    expect(await save({ ...ready, evidence })).toMatchObject(saved);
+    const [script] = (await readBrief(workspace.id, productId)).scripts;
+    expect(script).toMatchObject({ author: 'claude', problems: [], evidence: [{ no: 1 }] });
+    await judgeScript(workspace.id, script?.id ?? '', { verdict: 'rejected', reason: 'boring' });
+    expect((await call('get_product', { product: productId })).text).toContain(
+      '«Що це за тінь»: Кружка не обпікає руку. | Питання, Комфорт | відхилено: Нудно',
+    );
   });
 });

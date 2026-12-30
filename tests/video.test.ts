@@ -10,7 +10,6 @@ import {
 } from '@/server/canvas';
 import { finishClip, framesOf, layOver, NoFfmpeg, requireFfmpeg } from '@/server/video';
 import { makeClip, PAINT, productPhoto } from './fake-comfy';
-import { SLOW } from './studio-kit';
 
 /** Прийнята картинка: товар на рівному кольорі. Її ж показує ролик. */
 let picture: Buffer;
@@ -28,7 +27,7 @@ beforeAll(async () => {
     .toBuffer();
   held = await holdProduct(picture, '4x5', placed);
   clip = await makeClip(picture, { width: 720, height: 896 });
-}, SLOW);
+});
 
 /** Середня різниця кольору там, де шар непрозорий, або деінде. */
 function difference(frame: Backdrop | undefined, wanted: Canvas, where: 'product' | 'scene') {
@@ -45,59 +44,47 @@ function difference(frame: Backdrop | undefined, wanted: Canvas, where: 'product
 }
 
 describe('готовий ролик', () => {
-  it(
-    'має розмір реклами, 30 кадрів на секунду і ті самі кольори',
-    async () => {
-      const { video, seconds } = await finishClip(clip, '4x5', null);
-      expect(seconds).toBeCloseTo(5, 0);
-      const frames = await framesOf(video, '4x5');
-      // Повні кадри стоять щосекунди: на нульовій, першій і далі до пʼятої.
-      expect(frames).toHaveLength(6);
-      for (const frame of frames) {
-        expect(difference(frame, held, 'product')).toBeLessThan(2.5);
-        expect(difference(frame, held, 'scene')).toBeLessThan(2.5);
-      }
-    },
-    SLOW,
-  );
+  it('має розмір реклами, 30 кадрів на секунду і ті самі кольори', async () => {
+    const { video, seconds } = await finishClip(clip, '4x5', null);
+    expect(seconds).toBeCloseTo(5, 0);
+    const frames = await framesOf(video, '4x5');
+    // Повні кадри стоять щосекунди: на нульовій, першій і далі до пʼятої.
+    expect(frames).toHaveLength(6);
+    for (const frame of frames) {
+      expect(difference(frame, held, 'product')).toBeLessThan(2.5);
+      expect(difference(frame, held, 'scene')).toBeLessThan(2.5);
+    }
+  });
 
-  it(
-    'повертає справжній товар туди, де модель намалювала щось своє',
-    async () => {
-      const scene = { width: 1080, height: 1350, channels: 3 as const, background: PAINT };
-      const empty = await makeClip(await sharp({ create: scene }).png().toBuffer(), {
-        width: 720,
-        height: 896,
-      });
-      const [without, withProduct] = await Promise.all(
-        [null, held].map((layer) => finishClip(empty, '4x5', layer)),
-      );
-      const last = async (made?: { video: Buffer }) =>
-        (await framesOf(made?.video ?? Buffer.alloc(0), '4x5')).at(-1);
-      expect(difference(await last(without), held, 'product')).toBeGreaterThan(20);
-      expect(difference(await last(withProduct), held, 'product')).toBeLessThan(2.5);
-      expect(difference(await last(withProduct), held, 'scene')).toBeLessThan(2.5);
-    },
-    SLOW,
-  );
+  it('повертає справжній товар туди, де модель намалювала щось своє', async () => {
+    const scene = { width: 1080, height: 1350, channels: 3 as const, background: PAINT };
+    const empty = await makeClip(await sharp({ create: scene }).png().toBuffer(), {
+      width: 720,
+      height: 896,
+    });
+    const [without, withProduct] = await Promise.all(
+      [null, held].map((layer) => finishClip(empty, '4x5', layer)),
+    );
+    const last = async (made?: { video: Buffer }) =>
+      (await framesOf(made?.video ?? Buffer.alloc(0), '4x5')).at(-1);
+    expect(difference(await last(without), held, 'product')).toBeGreaterThan(20);
+    expect(difference(await last(withProduct), held, 'product')).toBeLessThan(2.5);
+    expect(difference(await last(withProduct), held, 'scene')).toBeLessThan(2.5);
+  });
 
-  it(
-    'з текстом лишається такої самої довжини, а прозоре в шарі нічого не міняє',
-    async () => {
-      const { video, seconds } = await finishClip(clip, '4x5', null);
-      const layer = { ...held, data: Buffer.alloc(held.data.length) };
-      // Білий рядок угорі замість напису.
-      for (let i = 0; i < 1080 * 80; i++) layer.data.set([255, 255, 255, 255], i * 4);
-      const made = await layOver(video, layer);
-      expect(made.seconds).toBe(seconds);
-      const [first] = await framesOf(made.video, '4x5');
-      expect([...(first?.data.subarray(1080 * 40 * 3, 1080 * 40 * 3 + 3) ?? [])]).toEqual(
-        [255, 255, 255].map((value) => expect.closeTo(value, -0.7)),
-      );
-      expect(difference(first, held, 'product')).toBeLessThan(2.5);
-    },
-    SLOW,
-  );
+  it('з текстом лишається такої самої довжини, а прозоре в шарі нічого не міняє', async () => {
+    const { video, seconds } = await finishClip(clip, '4x5', null);
+    const layer = { ...held, data: Buffer.alloc(held.data.length) };
+    // Білий рядок угорі замість напису.
+    for (let i = 0; i < 1080 * 80; i++) layer.data.set([255, 255, 255, 255], i * 4);
+    const made = await layOver(video, layer);
+    expect(made.seconds).toBe(seconds);
+    const [first] = await framesOf(made.video, '4x5');
+    expect([...(first?.data.subarray(1080 * 40 * 3, 1080 * 40 * 3 + 3) ?? [])]).toEqual(
+      [255, 255, 255].map((value) => expect.closeTo(value, -0.7)),
+    );
+    expect(difference(first, held, 'product')).toBeLessThan(2.5);
+  });
 });
 
 it('без FFmpeg каже, що робити, а не падає з кодом помилки', async () => {

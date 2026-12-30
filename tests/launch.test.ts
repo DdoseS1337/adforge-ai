@@ -10,7 +10,8 @@ import { filePath } from '@/server/media';
 import { judgeShot, listShots, saveAd } from '@/server/studio';
 import { studioIdle } from '@/server/studio-run';
 import { newWorkspace, sampleIdea } from './helpers';
-import { fileOf, rowsOf, SLOW, studio, withComfy } from './studio-kit';
+import { COMFY, sampleScript, withShots } from './sample-script';
+import { fileOf, rowsOf, studio, withComfy } from './studio-kit';
 
 withComfy();
 
@@ -29,6 +30,8 @@ const file = (changes: Partial<LaunchFile> = {}): LaunchFile => ({
   mime: 'image/jpeg',
   product: 'Термокружка',
   idea: { no: 2, title: 'Замір на балконі', hookText: 'Залили о 8:00.', offer: '', cta: '' },
+  script: null,
+  rules: 'none',
   ...changes,
 });
 
@@ -83,6 +86,32 @@ describe('що лежить в архіві', () => {
     expect(notes).toContain('utm_content={{ad.id}}');
   });
 
+  it('ролик за сценарієм лежить зверху і несе власний текст оголошення', () => {
+    const ready = { text: null, mime: 'video/mp4', format: '9x16' } as const;
+    const script = sampleScript();
+    const { paths, notes } = launchPlan([file({ ...ready, script })], '2026-12-29');
+    expect(paths[0]).toMatch(/^AF-0002_termokruzhka_9x16_\w{4}\.mp4$/);
+    expect(notes).toContain(
+      [
+        `${paths[0]}`,
+        '    Ролик 9:16, 15 с, готовий, без кадрів від ШІ',
+        `    Заголовок: ${script.ad.title}`,
+        `    Текст: ${script.ad.text}`,
+      ].join('\r\n'),
+    );
+    // Текст ідеї тут лише плутав би: у ролика він свій.
+    expect(notes).not.toContain('Головний текст');
+
+    const drawn = withShots({ 1: { make: COMFY } });
+    const medical = launchPlan(
+      [file({ ...ready, script: drawn, rules: 'medical' }), file()],
+      '2026-12-29',
+    ).notes;
+    expect(medical).toContain('    Ролик 9:16, 15 с, готовий\r\n');
+    expect(medical).toMatch(/Текст: .+ 1 290 грн\. Самолікування .+ з лікарем\.\r\n/);
+    expect(medical).toContain('Головний текст: Залили о 8:00.');
+  });
+
   it('два файли з однаковим хвостом назви не затирають один одного', () => {
     const ids = ['1f3a0001-0000-4000-8000-000000000000', '1f3a0002-0000-4000-8000-000000000000'];
     const twins = ids.map((id) => file({ id }));
@@ -110,51 +139,47 @@ describe('що лежить в архіві', () => {
 });
 
 describe('архів за адресою', () => {
-  it(
-    'містить лише прийняте, і кожен файл дорівнює збереженому',
-    async () => {
-      const { id, slug, order } = await studio();
-      const ideaNo = await createIdea(id, sampleIdea({ hookText: 'Залили о 8:00.' }), {
-        adNos: [],
-        author: 'person',
-      });
-      expect((await ask(slug)).status).toBe(404);
-      await order({ ideaNo, count: 2 });
-      await order();
-      await studioIdle(id);
-      const shots = await listShots(id);
-      const [first, second] = shots.filter(({ idea }) => idea);
-      const [other] = shots.filter(({ idea }) => !idea);
-      if (!first || !second || !other) throw new Error('Картинок немає');
-      await judgeShot(id, first.id, 'accepted', null);
-      await judgeShot(id, second.id, 'rejected', 'taste');
-      await judgeShot(id, other.id, 'accepted', null);
-      const batch = randomUUID();
-      const adId = await saveAd(id, { batch, parentId: first.id, text: TEXT });
+  it('містить лише прийняте, і кожен файл дорівнює збереженому', async () => {
+    const { id, slug, order } = await studio();
+    const ideaNo = await createIdea(id, sampleIdea({ hookText: 'Залили о 8:00.' }), {
+      adNos: [],
+      author: 'person',
+    });
+    expect((await ask(slug)).status).toBe(404);
+    await order({ ideaNo, count: 2 });
+    await order();
+    await studioIdle(id);
+    const shots = await listShots(id);
+    const [first, second] = shots.filter(({ idea }) => idea);
+    const [other] = shots.filter(({ idea }) => !idea);
+    if (!first || !second || !other) throw new Error('Картинок немає');
+    await judgeShot(id, first.id, 'accepted', null);
+    await judgeShot(id, second.id, 'rejected', 'taste');
+    await judgeShot(id, other.id, 'accepted', null);
+    const batch = randomUUID();
+    const adId = await saveAd(id, { batch, parentId: first.id, text: TEXT });
 
-      const named = (shot: string) => `AF-0001_termokruzhka_4x5_${shot.slice(0, 4)}`;
-      const pack = await open(slug, `?idea=${ideaNo}`);
-      expect(pack.name).toMatch(/filename="AF-0001_zamir-na-balkoni_\d{4}-\d\d-\d\d\.zip"$/);
-      expect([...pack.files.keys()]).toEqual([
-        NOTES,
-        `${named(adId)}.jpg`,
-        `Без тексту/${named(first.id)}.png`,
-      ]);
-      const sha256Of = new Map((await rowsOf(id)).map((row) => [row.id, row.sha256]));
-      const stored = await fileOf(id, sha256Of.get(adId));
-      expect(pack.files.get(`${named(adId)}.jpg`)?.equals(stored)).toBe(true);
+    const named = (shot: string) => `AF-0001_termokruzhka_4x5_${shot.slice(0, 4)}`;
+    const pack = await open(slug, `?idea=${ideaNo}`);
+    expect(pack.name).toMatch(/filename="AF-0001_zamir-na-balkoni_\d{4}-\d\d-\d\d\.zip"$/);
+    expect([...pack.files.keys()]).toEqual([
+      NOTES,
+      `${named(adId)}.jpg`,
+      `Без тексту/${named(first.id)}.png`,
+    ]);
+    const sha256Of = new Map((await rowsOf(id)).map((row) => [row.id, row.sha256]));
+    const stored = await fileOf(id, sha256Of.get(adId));
+    expect(pack.files.get(`${named(adId)}.jpg`)?.equals(stored)).toBe(true);
 
-      expect((await open(slug, '?idea=none')).files.size).toBe(2);
-      expect((await open(slug)).files.size).toBe(4);
-      expect((await ask(slug, '?idea=7')).status).toBe(404);
-      expect((await ask(slug, '?idea=усе')).status).toBe(404);
-      expect((await ask((await newWorkspace()).slug)).status).toBe(404);
-      expect((await ask('nemaie-takoho')).status).toBe(404);
+    expect((await open(slug, '?idea=none')).files.size).toBe(2);
+    expect((await open(slug)).files.size).toBe(4);
+    expect((await ask(slug, '?idea=7')).status).toBe(404);
+    expect((await ask(slug, '?idea=усе')).status).toBe(404);
+    expect((await ask((await newWorkspace()).slug)).status).toBe(404);
+    expect((await ask('nemaie-takoho')).status).toBe(404);
 
-      // Краще жодного архіву, ніж архів без файла, про який ніхто не скаже.
-      await rm(filePath(id, sha256Of.get(first.id) ?? '', 'original'));
-      expect((await ask(slug, `?idea=${ideaNo}`)).status).toBe(404);
-    },
-    SLOW,
-  );
+    // Краще жодного архіву, ніж архів без файла, про який ніхто не скаже.
+    await rm(filePath(id, sha256Of.get(first.id) ?? '', 'original'));
+    expect((await ask(slug, `?idea=${ideaNo}`)).status).toBe(404);
+  });
 });

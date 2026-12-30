@@ -1,5 +1,7 @@
 import type { IdeaInput } from './analysis';
 import { ideaCode } from './codes';
+import type { RulesKey } from './rules';
+import { adTextOf, type Script, secondsLabel, secondsOf } from './script';
 import { latin } from './slug';
 import { type AdText, adName, FORMATS, type Format, fileName, isVideo } from './studio';
 import { dateLabel, type IsoDate } from './time';
@@ -9,6 +11,9 @@ export type LaunchFile = {
   id: string;
   /** Напис на ньому. null, якщо кадр чистий. */
   text: AdText | null;
+  /** Сценарій, за яким зібрано ролик. Написи й попередження в такому ролику вже є. */
+  script: Script | null;
+  rules: RulesKey;
   format: Format;
   mime: string;
   product: string;
@@ -48,11 +53,14 @@ export function launchPlan(files: LaunchFile[], date: IsoDate): { paths: string[
     [
       '1. Назви оголошення так само, як файл, лише без .jpg чи .mp4. Код AF-… на початку не прибирай: за ним видно, з якої ідеї воно виросло.',
       '2. Перевір мітки в посиланні. Вони внизу цього файла.',
-      '3. Файли зроблено за допомогою ШІ, і позначка про це записана в кожному. Meta читає її сама, а в Google Ads і TikTok для цього є окреме поле.',
+      '3. Там, де щось намалював ШІ, у файлі є позначка про це. Meta читає її сама, а в Google Ads і TikTok для цього є окреме поле.',
     ],
     ...groups.flatMap((group) => [
-      ideaLines(group[0]?.file.idea ?? null),
-      ...group.map(({ file, path }) => [path, `    ${fileAbout(file)}`]),
+      ideaLines(
+        group[0]?.file.idea ?? null,
+        group.every(({ file }) => file.script),
+      ),
+      ...group.map(({ file, path }) => [path, ...fileAbout(file).map((line) => `    ${line}`)]),
     ]),
     ['МІТКИ ДЛЯ ПОСИЛАННЯ'],
     [
@@ -68,7 +76,7 @@ export function launchPlan(files: LaunchFile[], date: IsoDate): { paths: string[
 }
 
 /**
- * Файли з текстом лежать зверху, чисті кадри в теці. Два варіанти зрідка мають однаковий хвіст
+ * Готова реклама лежить зверху, чисті кадри в теці. Два варіанти зрідка мають однаковий хвіст
  * назви, тоді він довшає: інакше під час розпакування один затер би інший.
  */
 function pathsOf(files: LaunchFile[]): string[] {
@@ -76,14 +84,15 @@ function pathsOf(files: LaunchFile[]): string[] {
   const alike = Map.groupBy(named, (file) => adName(file));
   return named.map((file) => {
     const name = fileName(file, alike.get(adName(file))?.length === 1 ? undefined : 8);
-    return file.text ? name : `${CLEAN}/${name}`;
+    return file.text || file.script ? name : `${CLEAN}/${name}`;
   });
 }
 
-function ideaLines(idea: LaunchIdea | null): string[] {
+/** У ролика за сценарієм текст оголошення свій, тож загальний лише плутав би. */
+function ideaLines(idea: LaunchIdea | null, scripted: boolean): string[] {
   if (!idea) return ['БЕЗ ІДЕЇ'];
   const lines: [string, string][] = [
-    ['Головний текст', idea.hookText],
+    ['Головний текст', scripted ? '' : idea.hookText],
     ['Пропозиція', idea.offer],
     ['Заклик', idea.cta],
   ];
@@ -93,10 +102,20 @@ function ideaLines(idea: LaunchIdea | null): string[] {
   ];
 }
 
-function fileAbout({ text, format, ...file }: LaunchFile): string {
+function fileAbout({ text, script, rules, format, ...file }: LaunchFile): string[] {
   const about = `${isVideo(file) ? 'Ролик' : 'Картинка'} ${FORMATS[format].label}`;
-  if (!text) return `${about}, без тексту`;
-  return `${about}, напис: ${[text.headline, text.price, text.button].filter(Boolean).join(' / ')}`;
+  if (script) {
+    const drawn = script.shots.some(({ make }) => make.way === 'comfy');
+    return [
+      `${about}, ${secondsLabel(secondsOf(script))}, готовий${drawn ? '' : ', без кадрів від ШІ'}`,
+      `Заголовок: ${script.ad.title}`,
+      `Текст: ${adTextOf(script, rules).replace(/\s+/g, ' ')}`,
+    ];
+  }
+  if (!text) return [`${about}, без тексту`];
+  return [
+    `${about}, напис: ${[text.headline, text.price, text.button].filter(Boolean).join(' / ')}`,
+  ];
 }
 
 /** Назва архіву: AF-0002_zamir-na-balkoni_2026-12-29.zip, а без ідеї назва простору. */

@@ -12,7 +12,9 @@ vi.mock('@/server/cli', async (original) => ({
   runCli: vi.fn(),
 }));
 
-beforeEach(() => vi.mocked(runCli).mockReset());
+beforeEach(() => {
+  vi.mocked(runCli).mockReset();
+});
 
 const photo = { data: Buffer.from('фото').toString('base64'), mimeType: 'image/jpeg' };
 const answer = (text: string) => stream(() => [ends(text)]);

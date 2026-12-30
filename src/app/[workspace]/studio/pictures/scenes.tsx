@@ -7,7 +7,7 @@ import { Confirm } from '@/ui/confirm';
 import { Button, Form, Textarea } from '@/ui/controls';
 import { Modal } from '@/ui/modal';
 import { useAction } from '@/ui/use-action';
-import { addTileClass, Tile, TileName } from './tile';
+import { addTileClass, Tile, TileName } from '../tile';
 
 export type SceneChoice = {
   key: string;

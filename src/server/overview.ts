@@ -5,7 +5,7 @@ export type Counts = {
   ads: number;
   competitors: number;
   ideas: number;
-  /** Файли студії, які чекають на рішення людини. */
+  /** Файли студії, які чекають на рішення людини. Окремі кадри сценаріїв і чернетки не рахуємо. */
   undecided: number;
   /** Скільки файлів студія ще малює. */
   drawing: number;
@@ -21,7 +21,11 @@ export async function loadCounts(workspaceId: string): Promise<Counts> {
         (select count(*)::int from brands where kind = 'competitor') as competitors,
         (select count(*)::int from ideas where status in ('new', 'making')) as ideas,
         (select count(*)::int from shots
-          where status = 'done' and verdict is null and kind <> 'cutout') as undecided,
+          where status = 'done' and verdict is null and kind <> 'cutout'
+            and (script_id is null
+              or (kind = 'film' and recipe->'film'->'sketches' = '[]'::jsonb
+                and exists (select from scripts
+                  where scripts.id = shots.script_id and scripts.verdict = 'chosen')))) as undecided,
         (select count(*)::int from shots
           where status in ('waiting', 'sending', 'running') and kind <> 'cutout') as drawing
     `),

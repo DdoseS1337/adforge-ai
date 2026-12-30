@@ -7,7 +7,7 @@ import { type AdText, type Format, LOOKS, type Look } from '@/domain/studio';
 import { Button, Chip, Input, Textarea } from '@/ui/controls';
 import { shotUrl } from '@/ui/urls';
 import { useOrder } from '@/ui/use-order';
-import { stageStyle } from './stage';
+import { stageStyle } from '../stage';
 
 /** Пауза, після якої перемальовуємо: на кожну літеру це було б зайвим. */
 const PAUSE_MS = 350;

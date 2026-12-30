@@ -4,51 +4,47 @@ import { describe, expect, it } from 'vitest';
 import { createIdea, listIdeas } from '@/server/ideas';
 import { addScene, findShot, listScenes, listShots, updateProduct } from '@/server/studio';
 import { studioIdle } from '@/server/studio-run';
-import { comfy, fileOf, heldShare, rowsOf, SLOW, studio, withComfy } from './studio-kit';
+import { comfy, fileOf, heldShare, rowsOf, studio, withComfy } from './studio-kit';
 
 withComfy();
 
 describe('картинки', () => {
-  it(
-    'проходять весь шлях від замовлення до файла без графа всередині',
-    async () => {
-      const { id, order } = await studio();
-      const ideaNo = await createIdea(
-        id,
-        { title: 'Ранок', product: '', hookText: '', scene: '', offer: '', cta: '', why: '' },
-        { adNos: [], author: 'person' },
-      );
-      await order({ formats: ['4x5', '1x1'], count: 2, ideaNo });
-      await studioIdle(id);
+  it('проходять весь шлях від замовлення до файла без графа всередині', async () => {
+    const { id, order } = await studio();
+    const ideaNo = await createIdea(
+      id,
+      { title: 'Ранок', product: '', hookText: '', scene: '', offer: '', cta: '', why: '' },
+      { adNos: [], author: 'person' },
+    );
+    await order({ formats: ['4x5', '1x1'], count: 2, ideaNo });
+    await studioIdle(id);
 
-      const cards = await listShots(id);
-      expect(cards.map(({ status, format }) => [status, format])).toEqual([
-        ['done', '4x5'],
-        ['done', '4x5'],
-        ['done', '1x1'],
-        ['done', '1x1'],
-      ]);
-      expect(new Set(cards.map(({ seed }) => seed)).size).toBe(4);
-      expect(cards[0]).toMatchObject({
-        graph: expect.stringMatching(/^scene:[0-9a-f]{8}$/),
-        prompt: expect.stringContaining('green travel tumbler'),
-        idea: { no: 1, title: 'Ранок' },
-        verdict: null,
-      });
-      // 3,6 $ за годину це 1000 мільйонних долара за секунду.
-      expect(cards[0]?.costMicroUsd).toBe(Math.round((cards[0]?.seconds ?? 0) * 1000));
-      expect(comfy.jobs[0]?.inputs).toMatchObject({ width: 1088, height: 1360, margin: 8 });
-      expect(await heldShare(comfy.jobs[0]?.image ?? Buffer.alloc(0))).toBeGreaterThan(0.1);
+    const cards = await listShots(id);
+    expect(cards.map(({ status, format }) => [status, format])).toEqual([
+      ['done', '4x5'],
+      ['done', '4x5'],
+      ['done', '1x1'],
+      ['done', '1x1'],
+    ]);
+    expect(new Set(cards.map(({ seed }) => seed)).size).toBe(4);
+    expect(cards[0]).toMatchObject({
+      graph: expect.stringMatching(/^scene:[0-9a-f]{8}$/),
+      prompt: expect.stringContaining('green travel tumbler'),
+      idea: { no: 1, title: 'Ранок' },
+      verdict: null,
+    });
+    // 3,6 $ за годину це 1000 мільйонних долара за секунду.
+    expect(cards[0]?.costMicroUsd).toBe(Math.round((cards[0]?.seconds ?? 0) * 1000));
+    expect(comfy.jobs[0]?.inputs).toMatchObject({ width: 1088, height: 1360, margin: 8 });
+    expect(await heldShare(comfy.jobs[0]?.image ?? Buffer.alloc(0))).toBeGreaterThan(0.1);
 
-      const file = await findShot(id, cards[0]?.id ?? '');
-      expect(file).toMatchObject({ product: 'Термокружка', ideaNo: 1, mime: 'image/png' });
-      const picture = await fileOf(id, file?.sha256);
-      expect(await sharp(picture).metadata()).toMatchObject({ width: 1080, height: 1350 });
-      expect(picture.includes(Buffer.from('spruce'))).toBe(false);
-      expect((await listIdeas(id))[0]?.status).toBe('making');
-    },
-    SLOW,
-  );
+    const file = await findShot(id, cards[0]?.id ?? '');
+    expect(file).toMatchObject({ product: 'Термокружка', ideaNo: 1, mime: 'image/png' });
+    const picture = await fileOf(id, file?.sha256);
+    expect(await sharp(picture).metadata()).toMatchObject({ width: 1080, height: 1350 });
+    expect(picture.includes(Buffer.from('spruce'))).toBe(false);
+    expect((await listIdeas(id))[0]?.status).toBe('making');
+  });
 
   it('скло модель малює сама: недоторканного на полотні немає', async () => {
     const { id, order } = await studio({ seeThrough: true });

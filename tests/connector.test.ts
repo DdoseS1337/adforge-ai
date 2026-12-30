@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runCli } from '@/server/cli';
 import { askConnector } from '@/server/connector';
 import { askMeta, type Question } from '@/server/meta';
@@ -186,6 +186,7 @@ describe('Довга відповідь, яку Claude Code поклав у фа
   async function claudeHome() {
     const home = await mkdtemp(path.join(os.tmpdir(), 'adforge-test-'));
     vi.stubEnv('CLAUDE_CONFIG_DIR', home);
+    onTestFinished(() => rm(home, { recursive: true, force: true }));
     const results = path.join(home, 'projects', 'папка', randomUUID(), 'tool-results');
     await mkdir(results, { recursive: true });
     return { home, results };

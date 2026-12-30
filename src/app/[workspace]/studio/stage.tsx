@@ -100,28 +100,32 @@ function playedSeconds({ played }: HTMLVideoElement): number {
   return total;
 }
 
+/** Коротку сцену крутимо по колу без звуку, а цілий ролик людина вмикає сама і чує. */
 export function ClipStage({
   workspace,
   shot,
+  whole = false,
   onWatched,
 }: {
   workspace: string;
-  shot: ShotCard;
+  shot: Pick<ShotCard, 'id' | 'format'>;
+  whole?: boolean;
   onWatched: () => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
+    if (whole) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     // Браузер може не дозволити: тоді людина натисне сама.
     video.current?.play().catch(() => {});
-  }, []);
+  }, [whole]);
   return (
     <div className="bg-raised">
       <video
         ref={video}
         controls
-        muted
-        loop
+        muted={!whole}
+        loop={!whole}
         playsInline
         preload="auto"
         poster={shotUrl(workspace, shot.id)}

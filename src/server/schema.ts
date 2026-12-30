@@ -19,6 +19,8 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { Analysis, IdeaStatus } from '@/domain/analysis';
 import type { Source } from '@/domain/links';
+import type { RulesKey } from '@/domain/rules';
+import type { Script, ScriptReason } from '@/domain/script';
 import type { Socials } from '@/domain/socials';
 import type { Format, Recipe, RejectReason, Scene, ShotKind, ShotStatus } from '@/domain/studio';
 import type { Dimension } from '@/domain/taxonomy';
@@ -460,6 +462,14 @@ export const products = pgTable(
     seeThrough: boolean('see_through').notNull().default(false),
     /** Чому рекламний кабінет може цей товар не пропустити. */
     warning: text('warning'),
+    /** Ціна так, як її показуємо в рекламі: «1 200 грн». */
+    price: text('price').notNull().default(''),
+    /** Сторінка товару. */
+    link: text('link').notNull().default(''),
+    /** Опис, який схвалила людина. У сценаріях можна казати лише те, що є тут. */
+    about: text('about').notNull().default(''),
+    /** Категорія, від якої залежать попередження й заборонені слова. */
+    rules: text('rules').$type<RulesKey>().notNull().default('none'),
     photoSha256: text('photo_sha256').notNull(),
     photoMime: text('photo_mime').notNull(),
     /** Товар без тла. null: ще не вирізано. */
@@ -469,6 +479,64 @@ export const products = pgTable(
   (t) => [
     unique('products_workspace_id_id').on(t.workspaceId, t.id),
     unique('products_workspace_id_photo').on(t.workspaceId, t.photoSha256),
+    check('products_rules', sql`${t.rules} in ('none', 'medical')`),
+  ],
+);
+
+/** Ще фото товару: деталі, вміст, інший бік. У сценаріях їх називають за підписом. */
+export const productPhotos = pgTable(
+  'product_photos',
+  {
+    id: id(),
+    workspaceId: workspaceId(),
+    productId: uuid('product_id').notNull(),
+    label: text('label').notNull(),
+    sha256: text('sha256').notNull(),
+    mime: text('mime').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('product_photos_label').on(t.workspaceId, t.productId, t.label),
+    foreignKey({
+      name: 'product_photos_product',
+      columns: [t.workspaceId, t.productId],
+      foreignColumns: [products.workspaceId, products.id],
+    }).onDelete('cascade'),
+  ],
+);
+
+/** Сценарії роликів. Людина обирає, який знімати, або відхиляє й каже чому. */
+export const scripts = pgTable(
+  'scripts',
+  {
+    id: id(),
+    workspaceId: workspaceId(),
+    productId: uuid('product_id').notNull(),
+    /** Ідея, під кодом якої ролик піде в кабінет. Зʼявляється, коли сценарій запускають. */
+    ideaId: uuid('idea_id'),
+    words: jsonb('words').$type<Script>().notNull(),
+    verdict: text('verdict', { enum: ['chosen', 'rejected'] }),
+    reason: text('reason').$type<ScriptReason>(),
+    author: text('author', { enum: ['person', 'claude'] }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('scripts_workspace_id_id').on(t.workspaceId, t.id),
+    index('scripts_by_product').on(t.workspaceId, t.productId, t.createdAt),
+    foreignKey({
+      name: 'scripts_product',
+      columns: [t.workspaceId, t.productId],
+      foreignColumns: [products.workspaceId, products.id],
+    }).onDelete('cascade'),
+    // У міграції дописано (idea_id): без цього база стерла б і номер простору.
+    foreignKey({
+      name: 'scripts_idea',
+      columns: [t.workspaceId, t.ideaId],
+      foreignColumns: [ideas.workspaceId, ideas.id],
+    }).onDelete('set null'),
+    check('scripts_verdict', sql`${t.verdict} in ('chosen', 'rejected')`),
+    check('scripts_author', sql`${t.author} in ('person', 'claude')`),
   ],
 );
 
@@ -493,6 +561,9 @@ export const shots = pgTable(
     ideaId: uuid('idea_id'),
     /** Картинка, з якої зроблено 9:16, ролик або рекламу з текстом. */
     parentId: uuid('parent_id'),
+    /** Сценарій, для якого зроблено файл, і номер кадру в ньому, з нуля. Цілий ролик номера не має. */
+    scriptId: uuid('script_id'),
+    scriptShot: integer('script_shot'),
     kind: text('kind').$type<ShotKind>().notNull(),
     format: text('format').$type<Format>(),
     recipe: jsonb('recipe').$type<Recipe>().notNull().default({}),
@@ -544,7 +615,17 @@ export const shots = pgTable(
       columns: [t.workspaceId, t.parentId],
       foreignColumns: [t.workspaceId, t.id],
     }),
-    check('shots_kind', sql`${t.kind} in ('cutout', 'scene', 'tall', 'clip', 'ad')`),
+    // Тут теж дописано (script_id): ролик переживає сценарій, за яким його знято.
+    foreignKey({
+      name: 'shots_script',
+      columns: [t.workspaceId, t.scriptId],
+      foreignColumns: [scripts.workspaceId, scripts.id],
+    }).onDelete('set null'),
+    index('shots_by_script').on(t.workspaceId, t.scriptId),
+    check(
+      'shots_kind',
+      sql`${t.kind} in ('cutout', 'scene', 'tall', 'clip', 'ad', 'take', 'film')`,
+    ),
     check('shots_format', sql`${t.format} in ('1x1', '4x5', '9x16')`),
     check(
       'shots_status',
@@ -588,4 +669,6 @@ export type Idea = typeof ideas.$inferSelect;
 export type AdAccount = typeof adAccounts.$inferSelect;
 export type Crm = typeof crms.$inferSelect;
 export type Product = typeof products.$inferSelect;
+export type ProductPhoto = typeof productPhotos.$inferSelect;
+export type ScriptRow = typeof scripts.$inferSelect;
 export type Shot = typeof shots.$inferSelect;

@@ -77,6 +77,9 @@ export const fakeVideo = (text = 'spruce forest') =>
     box('mdat', Buffer.from('кадри', 'utf8')),
   ]);
 
+/** Місце зйомки, яке телефон записує у відео. */
+export const PLACE = '+48.0000+024.0000/';
+
 /** Нерухомий ролик, схожий на справжній: 16 кадрів на секунду, менший за рекламу, граф усередині. */
 export const makeClip = (
   picture: Buffer,
@@ -90,7 +93,9 @@ export const makeClip = (
       ...['-vf', `scale=${width}:${height}:out_color_matrix=bt709:out_range=tv,format=yuv420p`],
       ...['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12'],
       ...['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'],
-      ...['-metadata', 'comment={"prompt":"spruce forest"}', to],
+      ...['-metadata', 'comment={"prompt":"spruce forest"}'],
+      // Так само, під власними назвами, пише свої дані й телефон.
+      ...['-metadata', `location=${PLACE}`, '-movflags', 'use_metadata_tags', to],
     ]);
     return readFile(to);
   });

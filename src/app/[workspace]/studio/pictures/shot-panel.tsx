@@ -1,20 +1,8 @@
 'use client';
 
-import {
-  Check,
-  ChevronDown,
-  Download,
-  Film,
-  type LucideIcon,
-  MoveVertical,
-  RotateCw,
-  Trash2,
-  Type,
-  Undo2,
-} from 'lucide-react';
+import { Check, Download, Film, MoveVertical, RotateCw, Trash2, Type, Undo2 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { DropdownMenu } from 'radix-ui';
 import { type ReactNode, useState } from 'react';
 import {
   deleteShotAction,
@@ -40,11 +28,12 @@ import {
 import type { ShotCard } from '@/server/studio';
 import { Confirm } from '@/ui/confirm';
 import { Button, buttonClass } from '@/ui/controls';
+import { Menu } from '@/ui/menu';
 import { Block, Fact, Panel, type PanelLinks } from '@/ui/panel';
-import { shotUrl, studioUrl } from '@/ui/urls';
+import { picturesUrl, shotUrl } from '@/ui/urls';
 import { useAction } from '@/ui/use-action';
 import { useOrder } from '@/ui/use-order';
-import { ClipStage, Compare, PictureStage } from './stage';
+import { ClipStage, Compare, PictureStage } from '../stage';
 import { TextForm } from './text-form';
 
 /** Файл того самого родоводу: з чого зроблено або що з нього вийшло. */
@@ -82,7 +71,7 @@ export function ShotPanel({
   const [writing, setWriting] = useState(false);
   const [watched, setWatched] = useState(false);
   const open = (href: string) => router.replace(href, { scroll: false });
-  const address = (id: string) => studioUrl(workspace, { idea: ideaNo, shot: id });
+  const address = (id: string) => picturesUrl(workspace, { idea: ideaNo, shot: id });
   /** На що кладемо текст: інший напис починаємо знову з файла без тексту. */
   const cleanId = kind === 'ad' ? shot.parentId : shot.id;
   const video = isVideo(shot);
@@ -300,49 +289,6 @@ function Decision({
         {ready ? advice(shot) : 'Додивись ролик до кінця, тоді його можна буде прийняти.'}
       </p>
     </>
-  );
-}
-
-type Item = { key: string; label: string; about?: string; onSelect: () => void };
-
-function Menu({
-  label,
-  icon: Icon,
-  disabled,
-  items,
-}: {
-  label: string;
-  icon?: LucideIcon;
-  disabled: boolean;
-  items: Item[];
-}) {
-  return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger disabled={disabled} className={buttonClass()}>
-        {Icon && <Icon aria-hidden />}
-        {label}
-        <ChevronDown aria-hidden className="size-3.5! text-muted" />
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          className="z-50 max-w-76 min-w-56 rounded-lg border border-line bg-surface p-1 shadow-pop"
-        >
-          {items.map(({ key, label: name, about, onSelect }) => (
-            <DropdownMenu.Item
-              key={key}
-              onSelect={onSelect}
-              className="cursor-default rounded-md px-2.5 py-1.5 text-sm outline-none data-highlighted:bg-raised"
-            >
-              {name}
-              {about && <span className="block text-muted">{about}</span>}
-            </DropdownMenu.Item>
-          ))}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
   );
 }
 

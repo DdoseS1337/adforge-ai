@@ -12,7 +12,7 @@ import { storeClip } from '@/server/studio-run';
 import { NoFfmpeg } from '@/server/video';
 import { DEMO } from './demo';
 
-const file = (name: string) => readFile(new URL(`./studio/${name}`, import.meta.url));
+export const studioFile = (name: string) => readFile(new URL(`./studio/${name}`, import.meta.url));
 
 /** Година сервера, на якому малювалися ці картинки. */
 const USD_PER_HOUR = 3.49;
@@ -32,7 +32,7 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
   /** Кладе готовий файл так, ніби його щойно забрали з ComfyUI. */
   const put = async (productId: string, ideaId: string | null, made: Made, minutesAgo: number) => {
     const { file: name, ...shot } = made;
-    const drawn = await file(name);
+    const drawn = await studioFile(name);
     const { sha256, mime, bytes, width, height } =
       shot.kind === 'clip'
         ? await storeClip(workspaceId, drawn, {
@@ -68,7 +68,7 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
 
   const glass = await addProduct(workspaceId, {
     name: bottle.name,
-    photo: await file('bottle.webp'),
+    photo: await studioFile('bottle.webp'),
   });
   await updateProduct(workspaceId, glass, { phrase: bottle.phrase, seeThrough: true });
   const kitchen = {
@@ -85,7 +85,10 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
   );
   await put(glass, null, { ...kitchen, format: '4x5', seed: 12, file: 'bottle-4x5.webp' }, 51);
 
-  const cup = await addProduct(workspaceId, { name: mug.name, photo: await file('mug.webp') });
+  const cup = await addProduct(workspaceId, {
+    name: mug.name,
+    photo: await studioFile('mug.webp'),
+  });
   await updateProduct(workspaceId, cup, { phrase: mug.phrase });
   const forest = {
     kind: 'scene',

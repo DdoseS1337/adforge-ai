@@ -21,6 +21,10 @@ const row = (type: string, content: object[]) => JSON.stringify({ type, message:
 export const asks = (id: string, { server, tool, input }: Call) =>
   row('assistant', [{ type: 'tool_use', id, name: `mcp__claude_ai_${server}__${tool}`, input }]);
 
+/** Claude узявся за наш власний інструмент. */
+export const uses = (tool: string) =>
+  row('assistant', [{ type: 'tool_use', id: tool, name: `mcp__adforge__${tool}`, input: {} }]);
+
 export const answers = (id: string, content: unknown) =>
   row('user', [{ type: 'tool_result', tool_use_id: id, content }]);
 

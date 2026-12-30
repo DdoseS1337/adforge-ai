@@ -47,7 +47,8 @@ export function Rail({
       <WorkspaceMenu current={workspace} workspaces={workspaces} />
       <nav aria-label="Розділи" className="flex min-w-0 gap-0.5 md:mt-5 md:flex-col">
         {items.map(({ href, label, icon: Icon, count }) => {
-          const current = pathname === href;
+          // Розділ лишається поточним і на своїх вкладках. Дошка лежить у корені, тож лише сама.
+          const current = pathname === href || (href !== base && pathname.startsWith(`${href}/`));
           return (
             <Link
               key={href}
@@ -140,6 +141,7 @@ function JobNote({ drawing }: { drawing: number }) {
           ideas: 'Claude складає ідеї',
           collect: 'Питаю Meta про нове',
           sync: 'Читаю кабінет Meta',
+          scripts: 'Claude пише сценарії',
         }[job.task]
       : studio;
   if (!note) return null;

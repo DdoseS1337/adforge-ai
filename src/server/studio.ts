@@ -1,6 +1,5 @@
-import { randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import { adCode } from '@/domain/codes';
 import { isSceneKey, SCENES } from '@/domain/scenes';
@@ -10,8 +9,10 @@ import {
   type FirstFormat,
   type Format,
   isOpen,
+  isRemote,
   MAX_SHOTS_AT_ONCE,
   OPEN_STATUSES,
+  pathOf,
   type Recipe,
   type RejectReason,
   type Scene,
@@ -19,17 +20,19 @@ import {
   type ShotStatus,
 } from '@/domain/studio';
 import { layoutAd } from './ad-text';
-import { findForeign, isUsed } from './ads';
+import { findForeign } from './ads';
 import { requireBudget } from './budget';
 import { cutOut, maskInside, readBackdrop, show } from './canvas';
 import { engineOf } from './comfy';
 import { inWorkspace, type Tx } from './db';
 import { describeProduct } from './describe';
 import { databaseCode, UserError } from './errors';
-import { deleteFiles, filePath, imageForModel, MediaError, storeCover, storeUpload } from './media';
+import { dropUnused } from './files';
+import { filePath, imageForModel, MediaError, storeCover, storeUpload } from './media';
 import { signImage, signVideo } from './provenance';
-import { ideas, type Product, products, type Shot, scenes, shots } from './schema';
-import { CLIP_SIZES, halt, newKey, originOf, wakeStudio } from './studio-run';
+import { type Draft, newKey, place } from './queue';
+import { ideas, type Product, productPhotos, products, type Shot, scenes, shots } from './schema';
+import { CLIP_SIZES, halt, originOf, wakeStudio } from './studio-run';
 import { framesOf, layOver } from './video';
 
 export type ProductCard = Omit<Product, 'workspaceId'> & {
@@ -57,17 +60,16 @@ export function listProducts(workspaceId: string): Promise<ProductCard[]> {
   });
 }
 
-const SMALLEST_SIDE = 600;
 const LARGEST_SIDE = 2400;
 
 /** Повертає фото рівно й у розумному розмірі: модель і так зменшить його до тисячі пікселів. */
-async function readPhoto(bytes: Uint8Array): Promise<Buffer> {
+export async function readPhoto(bytes: Uint8Array, smallest = 600): Promise<Buffer> {
   try {
     const image = sharp(bytes, { limitInputPixels: 80_000_000 }).autoOrient();
     const { autoOrient, hasAlpha } = await image.metadata();
-    if (Math.max(autoOrient.width, autoOrient.height) < SMALLEST_SIDE) {
+    if (Math.max(autoOrient.width, autoOrient.height) < smallest) {
       throw new MediaError(
-        `Фото замале: довша сторона має бути від ${SMALLEST_SIDE} пікселів, інакше товар вийде розмитим.`,
+        `Фото замале: довша сторона має бути від ${smallest} пікселів, інакше товар вийде розмитим.`,
       );
     }
     const photo = image
@@ -81,18 +83,6 @@ async function readPhoto(bytes: Uint8Array): Promise<Buffer> {
     if (error instanceof MediaError) throw error;
     throw new MediaError('Не вдалося прочитати фото. Підходять JPEG, PNG, WebP та AVIF.');
   }
-}
-
-/** Стирає файли, на які більше ніщо не посилається. */
-async function dropUnused(workspaceId: string, files: (string | null)[]) {
-  const unused = await inWorkspace(workspaceId, async (tx) => {
-    const found: string[] = [];
-    for (const sha256 of new Set(files)) {
-      if (sha256 && !(await isUsed(tx, sha256))) found.push(sha256);
-    }
-    return found;
-  });
-  await Promise.all(unused.map((sha256) => deleteFiles(workspaceId, sha256)));
 }
 
 /**
@@ -152,7 +142,9 @@ async function openKinds(tx: Tx, productId: string): Promise<ShotKind[]> {
 /** Готову картинку звіряємо з вирізаним товаром, тож доки вона малюється, міняти його не можна. */
 const isDrawn = (kinds: ShotKind[]) => kinds.some((kind) => kind !== 'cutout');
 
-export type ProductChanges = Partial<Pick<Product, 'name' | 'phrase' | 'seeThrough' | 'warning'>>;
+export type ProductChanges = Partial<
+  Pick<Product, 'name' | 'phrase' | 'seeThrough' | 'warning' | 'price' | 'link' | 'about' | 'rules'>
+>;
 
 async function changeProduct(tx: Tx, product: Product, changes: ProductChanges) {
   const { seeThrough = product.seeThrough } = changes;
@@ -195,9 +187,13 @@ export async function deleteProduct(workspaceId: string, id: string) {
       .select({ sha256: shots.sha256 })
       .from(shots)
       .where(eq(shots.productId, id));
+    const more = await tx
+      .select({ sha256: productPhotos.sha256 })
+      .from(productPhotos)
+      .where(eq(productPhotos.productId, id));
     const [product] = await tx.delete(products).where(eq(products.id, id)).returning();
     return [
-      ...made.map(({ sha256 }) => sha256),
+      ...[...made, ...more].map(({ sha256 }) => sha256),
       product?.photoSha256 ?? null,
       product?.cutoutSha256 ?? null,
     ];
@@ -236,38 +232,11 @@ async function sceneOf(tx: Tx, key: string): Promise<Scene> {
   return found.words;
 }
 
-function requireEngine() {
+export function requireEngine() {
   if (!engineOf()) throw new UserError('Спершу підключи ComfyUI: без нього малювати нема чим.');
 }
 
-type Draft = Pick<Shot, 'kind' | 'productId'> &
-  Partial<Pick<Shot, 'ideaId' | 'parentId' | 'format' | 'recipe'>>;
-
 const cutting = (productId: string): Draft => ({ kind: 'cutout', productId });
-
-/**
- * Ставить роботи в чергу, якщо вони вміщаються в ліміт. Номер партії приходить від сторінки, тож
- * подвійний натиск або повторно надісланий запит другої партії не створить: такі ключі вже є.
- */
-async function place(tx: Tx, workspaceId: string, batch: string, drafts: Draft[]) {
-  const placed = await tx
-    .insert(shots)
-    .values(
-      drafts.map((draft, index) => ({
-        ...draft,
-        workspaceId,
-        key: `${batch}:${index}`,
-        seed: randomInt(2 ** 31),
-      })),
-    )
-    .onConflictDoNothing({ target: [shots.workspaceId, shots.key] })
-    .returning({ kind: shots.kind });
-  await requireBudget(
-    tx,
-    workspaceId,
-    placed.map(({ kind }) => kind),
-  );
-}
 
 export async function orderScenes(
   workspaceId: string,
@@ -467,7 +436,7 @@ export async function saveAd(
   });
 }
 
-async function productOf(tx: Tx, id: string): Promise<Product> {
+export async function productOf(tx: Tx, id: string): Promise<Product> {
   const [product] = await tx.select().from(products).where(eq(products.id, id)).limit(1);
   if (!product) throw new UserError('Такого товару вже немає.');
   return product;
@@ -480,12 +449,20 @@ export async function judgeShot(
   verdict: 'accepted' | 'rejected' | null,
   reason: RejectReason | null,
 ) {
-  await inWorkspace(workspaceId, (tx) =>
-    tx
+  await inWorkspace(workspaceId, async (tx) => {
+    if (verdict === 'accepted') {
+      const { recipe } = await shotById(tx, id);
+      if (recipe.film && recipe.film.sketches.length > 0) {
+        throw new UserError(
+          'Це чернетка: у ній є кадри, яких ще немає. Зніми їх і збери ролик ще раз.',
+        );
+      }
+    }
+    await tx
       .update(shots)
       .set({ verdict, reason: verdict === 'rejected' ? reason : null })
-      .where(and(eq(shots.id, id), eq(shots.status, 'done'))),
-  );
+      .where(and(eq(shots.id, id), eq(shots.status, 'done')));
+  });
 }
 
 /**
@@ -493,16 +470,16 @@ export async function judgeShot(
  * а новий запуск робимо лише тоді, коли питати нема про що.
  */
 export async function retryShots(workspaceId: string, ids: string[]) {
-  requireEngine();
   await inWorkspace(workspaceId, async (tx) => {
     const rows = await tx
       .select()
       .from(shots)
       .where(and(inArray(shots.id, ids), inArray(shots.status, ['failed', 'unknown'])));
+    if (rows.some(({ kind }) => isRemote(kind))) requireEngine();
     const ordered: ShotKind[] = [];
-    for (const { id, kind, status, remoteId } of rows) {
+    for (const { id, kind, scriptId, status, remoteId } of rows) {
       const askAgain = status === 'unknown' && remoteId !== null;
-      if (!askAgain) ordered.push(kind);
+      if (!askAgain) ordered.push(...pathOf(kind, scriptId !== null));
       await tx
         .update(shots)
         .set(
@@ -531,22 +508,27 @@ export async function repeatShot(workspaceId: string, id: string, batch: string)
   requireEngine();
   await inWorkspace(workspaceId, async (tx) => {
     const { kind, productId, ideaId, parentId, format, recipe } = await shotById(tx, id);
-    if (kind === 'ad' || kind === 'cutout') throw new UserError('Цей файл повторити не можна.');
+    if (!isRemote(kind) || kind === 'cutout') throw new UserError('Цей файл повторити не можна.');
     await place(tx, workspaceId, batch, [{ kind, productId, ideaId, parentId, format, recipe }]);
   });
   wakeStudio(workspaceId);
 }
 
 /**
- * Зупиняє все, що ще не готове. Спершу пишемо це в себе: роботу, яка чекала в черзі, власний ComfyUI
+ * Зупиняє все, що ще не готове, або лише один сценарій. Спершу пишемо це в себе: роботу, яка чекала в черзі, власний ComfyUI
  * просто забуває, і без цього вона виглядала б як невдала.
  */
-export async function stopShots(workspaceId: string) {
+export async function stopShots(workspaceId: string, scriptId?: string) {
   const open = await inWorkspace(workspaceId, async (tx) => {
     const rows = await tx
       .select()
       .from(shots)
-      .where(inArray(shots.status, [...OPEN_STATUSES]))
+      .where(
+        and(
+          inArray(shots.status, [...OPEN_STATUSES]),
+          scriptId ? eq(shots.scriptId, scriptId) : undefined,
+        ),
+      )
       .for('update');
     const ids = rows.map(({ id }) => id);
     await tx.update(shots).set({ status: 'canceled' }).where(inArray(shots.id, ids));
@@ -588,12 +570,13 @@ export type ShotCard = {
   seed: number;
   prompt: string | null;
   parentId: string | null;
+  scriptId: string | null;
   createdAt: Date;
   product: { id: string; name: string; seeThrough: boolean; photoSha256: string };
   idea: { no: number; title: string } | null;
 };
 
-/** Усі файли студії, крім зупинених. Вирізані товари видно в самих товарах. */
+/** Усі файли студії, крім зупинених. Вирізані товари й відео з телефона видно в інших місцях. */
 export function listShots(workspaceId: string): Promise<ShotCard[]> {
   return inWorkspace(workspaceId, async (tx) => {
     const rows = await tx
@@ -601,7 +584,7 @@ export function listShots(workspaceId: string): Promise<ShotCard[]> {
       .from(shots)
       .innerJoin(products, eq(products.id, shots.productId))
       .leftJoin(ideas, eq(ideas.id, shots.ideaId))
-      .where(and(ne(shots.kind, 'cutout'), ne(shots.status, 'canceled')))
+      .where(and(notInArray(shots.kind, ['cutout', 'take']), ne(shots.status, 'canceled')))
       .orderBy(desc(shots.createdAt), asc(shots.key));
     return rows.map(({ shot, product, idea }) => ({
       ...shot,
@@ -646,7 +629,12 @@ export function findProductFile(workspaceId: string, sha256: string) {
       .from(products)
       .where(sql`${sha256} in (${products.photoSha256}, ${products.cutoutSha256})`)
       .limit(1);
-    if (!found) return null;
-    return { sha256, mime: found.photo === sha256 ? found.mime : 'image/png' };
+    if (found) return { sha256, mime: found.photo === sha256 ? found.mime : 'image/png' };
+    const [more] = await tx
+      .select({ sha256: productPhotos.sha256, mime: productPhotos.mime })
+      .from(productPhotos)
+      .where(eq(productPhotos.sha256, sha256))
+      .limit(1);
+    return more ?? null;
   });
 }

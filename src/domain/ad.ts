@@ -41,6 +41,10 @@ export type AdCard = {
 export const ownerName = (ad: Pick<AdCard, 'brand' | 'advertiser'>) =>
   ad.brand?.name ?? ad.advertiser ?? 'Без бренду';
 
+/** Наша реклама: з підключеного кабінету або додана вручну під нашим брендом. */
+export const isOurs = ({ accountId, brand }: Pick<AdCard, 'accountId' | 'brand'>) =>
+  accountId !== null || brand?.kind === 'own';
+
 /** Чи це реклама з таким номером у бібліотеці: власним або однієї з копій. */
 export const hasNumber = (ad: Pick<AdCard, 'externalId' | 'copies'>, number: string) =>
   ad.externalId === number || (ad.copies?.includes(number) ?? false);

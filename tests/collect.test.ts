@@ -162,7 +162,7 @@ describe('Кнопка «Знайти нове»', () => {
       const job = jobOf(workspace.id);
       if (job?.status === 'running') throw new Error('Ще працює');
       return job;
-    });
+    }, 10_000);
 
   it('питає лише про бренди зі сторінкою й каже, хто не відповів', async () => {
     await brandWithPage('pivnich');

@@ -637,3 +637,9 @@ export const DEMO = {
     sources: string[];
   })[],
 };
+
+/** Картка демо на дошці: номер залежить від того, що ще туди додали, а підсумок у кожної свій. */
+export const cardOf = <T extends { summary: string | null }>(board: T[], file: string) => {
+  const { analysis } = DEMO.ads.find((ad) => ad.file === file) ?? {};
+  return board.find(({ summary }) => summary !== null && summary === analysis?.summary);
+};

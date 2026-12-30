@@ -56,7 +56,8 @@ async function store(file: string, bytes: Uint8Array) {
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-function videoType(bytes: Uint8Array): string | null {
+/** Тип відео за вмістом. null, якщо це не відео. */
+export function videoType(bytes: Uint8Array): string | null {
   const text = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
   if (text(4, 8) === 'ftyp') return text(8, 12) === 'qt  ' ? 'video/quicktime' : 'video/mp4';
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
@@ -189,9 +190,9 @@ export async function deleteFiles(workspaceId: string, sha256: string) {
 }
 
 /** Картинка для розбору: довша сторона до 1568 px, більше модель однаково зменшить. */
-export async function imageForModel(workspaceId: string, sha256: string) {
+export async function imageForModel(workspaceId: string, sha256: string, side = 1568) {
   const data = await decode(await readFile(filePath(workspaceId, sha256, 'original')))
-    .resize(1568, 1568, { fit: 'inside', withoutEnlargement: true })
+    .resize(side, side, { fit: 'inside', withoutEnlargement: true })
     .flatten({ background: '#ffffff' })
     .jpeg({ quality: 85 })
     .toBuffer();

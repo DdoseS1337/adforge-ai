@@ -34,8 +34,18 @@ function withParams(path: string, params: Params) {
 export const boardUrl = (workspace: string, params: Params = {}) =>
   withParams(`/${workspace}`, params);
 
-/** Адреса студії: за якою ідеєю малюємо і який файл відкрито. */
+/** Адреса студії: для якого товару сценарії і який із них відкрито. */
 export const studioUrl = (
   workspace: string,
-  params: { idea?: number | null; shot?: string | null } = {},
+  params: { product?: string | null; script?: string | null } = {},
 ) => withParams(`/${workspace}/studio`, params);
+
+/** Окремі картинки студії: для якого товару й за якою ідеєю малюємо, який файл відкрито. */
+export const picturesUrl = (
+  workspace: string,
+  params: { product?: string | null; idea?: number | null; shot?: string | null } = {},
+) => withParams(`/${workspace}/studio/pictures`, params);
+
+/** Кадр сценарію картинкою. Відбиток вмісту змінюється разом із нею, тож браузер її береже. */
+export const stillUrl = (workspace: string, script: string, shot: number, version: string) =>
+  withParams(`/api/${workspace}/script/${script}/still`, { shot, v: version });

@@ -13,9 +13,6 @@ import { newWorkspace } from './helpers';
 /** Вигаданий сервер ComfyUI на весь файл тестів. Перед кожним тестом він знову порожній. */
 export let comfy: FakeComfy;
 
-/** Кожен запуск малює справжні картинки повного розміру, тож кільком поспіль треба час. */
-export const SLOW = 30_000;
-
 export function withComfy() {
   beforeAll(async () => {
     comfy = await startFakeComfy();
