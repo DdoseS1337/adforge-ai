@@ -16,5 +16,15 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+  # Диктор для роликів, необов'язковий: вмикає його npm run voice. Подробиці у voice/README.md.
+  voice:
+    profiles: [voice]
+    build: ./voice
+    image: adforge-voice:1
+    restart: unless-stopped
+    cpus: 4
+    mem_limit: 2500m
+    ports:
+      - "127.0.0.1:8190:8190"
 volumes:
   db:

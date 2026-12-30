@@ -18,6 +18,15 @@ export const env = {
       usdPerHour: Number(read('COMFY_USD_PER_HOUR', '').replace(',', '.')) || null,
     };
   },
+  /** Сервер, який озвучує ролики. */
+  get voice() {
+    return {
+      url: read('VOICE_BASE_URL', ''),
+      key: read('VOICE_API_KEY', ''),
+      model: read('VOICE_MODEL', 'tts-1'),
+      voice: read('VOICE_NAME', ''),
+    };
+  },
   /** Своя програма FFmpeg. Порожньо: беремо ту, яку приніс npm. */
   get ffmpeg() {
     return read('FFMPEG_PATH', '');

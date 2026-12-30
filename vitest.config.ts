@@ -15,8 +15,9 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     globalSetup: ['tests/database.setup.ts'],
-    // Тести малюють справжні картинки й ролики, тож звичайного часу завантаженому компʼютеру замало.
-    testTimeout: 30_000,
+    // Тести малюють справжні картинки й ролики. Найдовший іде 20 секунд на вільному компʼютері,
+    // а поруч зі складанням ролика чи сервером утричі довше.
+    testTimeout: 90_000,
     hookTimeout: 30_000,
     expect: { poll: { timeout: 10_000 } },
     env: {
@@ -24,6 +25,9 @@ export default defineConfig({
       DATABASE_OWNER_URL: testDatabase(env.databaseOwnerUrl),
       MEDIA_DIR: './data/test-media',
       ALLOWED_HOSTS: 'adforge.example',
+      // Справжні сервери не потрібні: тести піднімають своїх.
+      COMFY_BASE_URL: '',
+      VOICE_BASE_URL: '',
     },
   },
 });

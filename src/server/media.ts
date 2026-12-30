@@ -37,6 +37,7 @@ function location(workspaceId: string, sha256: string, variant = '') {
 
 const THUMBNAIL = '.thumb.webp';
 const ICON = '.icon.webp';
+const VOICE = '.voice.wav';
 
 async function exists(file: string) {
   return access(file).then(
@@ -176,12 +177,15 @@ export async function storeIcon(workspaceId: string, bytes: Uint8Array): Promise
   }
 }
 
-export type FileVariant = 'original' | 'thumbnail' | 'icon';
+/** Репліка диктора. `key` це відбиток слів і голосу, а не самого запису. */
+export const storeVoice = (workspaceId: string, key: string, wav: Uint8Array) =>
+  store(location(workspaceId, key, VOICE), wav);
 
-export function filePath(workspaceId: string, sha256: string, variant: FileVariant): string {
-  const suffix = variant === 'thumbnail' ? THUMBNAIL : variant === 'icon' ? ICON : '';
-  return location(workspaceId, sha256, suffix);
-}
+const SUFFIXES = { original: '', thumbnail: THUMBNAIL, icon: ICON, voice: VOICE };
+export type FileVariant = keyof typeof SUFFIXES;
+
+export const filePath = (workspaceId: string, sha256: string, variant: FileVariant): string =>
+  location(workspaceId, sha256, SUFFIXES[variant]);
 
 export async function deleteFiles(workspaceId: string, sha256: string) {
   await Promise.all(
