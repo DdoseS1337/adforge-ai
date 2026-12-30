@@ -31,8 +31,8 @@ export async function EngineNote({ engine }: { engine: Engine }) {
 
 /** За ціною години рахуємо, скільки коштує кожен файл і чи не вийшли витрати за ліміт. */
 const CLOUD_SETTINGS = 'COMFY_API_KEY=\nCOMFY_USD_PER_HOUR=3,49';
-/** Порт сервера приходить на цей компʼютер через SSH, тому адреса місцева й ключа не треба. */
-const SERVER_SETTINGS = 'COMFY_BASE_URL=http://127.0.0.1:8189\nCOMFY_USD_PER_HOUR=1,08';
+/** Саме так, без --yes: скопійоване нічого не орендує, лише показує карту й ціну. */
+const SERVER_COMMAND = 'npm run gpu -- up';
 
 /** Студія працює на моделях ComfyUI. Де саме вони запущені, вирішує людина: це її гроші. */
 export function ConnectEngine() {
@@ -45,9 +45,10 @@ export function ConnectEngine() {
         ціною години студія рахує витрати й не малює понад ліміт: на початку це 10 $ на 30 днів.
       </p>
       <div className="mt-4 grid gap-x-8 gap-y-5 @2xl:grid-cols-2">
-        <Way title="Сервер на годину" price="близько 1 $ за годину" settings={SERVER_SETTINGS}>
-          Орендуєш відеокарту, малюєш партію й вимикаєш. Платиш лише за час, але сервер треба
-          підготувати: моделі займають 69 ГБ.
+        <Way title="Сервер на годину" price="близько 2,4 $ за годину" settings={SERVER_COMMAND}>
+          Команда покаже карту й ціну, а з <span className="code">--yes</span> орендує її на годину,
+          за 6–8 хвилин поставить ComfyUI з моделями й надрукує рядки для{' '}
+          <span className="code">.env</span>.
         </Way>
         <Way title="Comfy Cloud" price="20 $ на місяць" settings={CLOUD_SETTINGS}>
           Нічого ставити не треба, працює одразу. Потрібна підписка Standard: на безкоштовній
@@ -55,7 +56,7 @@ export function ConnectEngine() {
         </Way>
       </div>
       <p className="mt-4 text-sm text-muted">
-        Як підготувати сервер, крок за кроком:{' '}
+        Що треба для сервера, як узяти його надовше й видалити:{' '}
         <span className="code text-ink">docs/08-gpu-inference.md</span>, розділ «Власний ComfyUI для
         студії».
       </p>
