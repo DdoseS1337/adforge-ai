@@ -127,7 +127,7 @@ GraphRAG проти звичайного RAG: 63,0 проти 64,8 на прос
 ## Дані, платформа, рендер, статистика
 
 - PostgreSQL 18 із pgvector 1.0 вистачає до сотень мільйонів рядків метрик. Репозиторій MinIO архівовано у квітні 2026. [research/12](research/12-data-platform-infra.md)
-- Remotion безкоштовний для компаній до 3 людей, для більших щонайменше $100 на місяць (перевірено). Відкрита альтернатива HyperFrames ще до версії 1.0. [research/10](research/10-programmatic-video-playables.md)
+- Remotion безкоштовний для компаній до 3 людей, для більших щонайменше $100 на місяць (перевірено). Відкрита альтернатива HyperFrames ще до версії 1.0. Обидва тримають цілий Chrome, тому кадри малює сам застосунок ([05](05-technology-decisions.md)). [research/10](research/10-programmatic-video-playables.md)
 - Щоб помітити +20 % до замовлень, потрібно ≈ 430 замовлень на варіант; до CTR ≈ 28 000 показів (перераховано). [research/11](research/11-performance-science.md)
 - GPU дорожчали тричі за осінь. [research/09](research/09-gpu-inference.md)
 
