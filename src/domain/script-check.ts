@@ -5,20 +5,20 @@ import {
   MOTIONS,
   PARTS,
   type Part,
+  photosNeeded,
   SCRIPTS_AT_ONCE,
   type Script,
   type ScriptShot,
   secondsOf,
   TOTAL_SECONDS,
 } from './script';
+import { lettersIn, withoutStress } from './voice';
 
 /**
  * Перевіряє сценарій кодом: час, довжину напису, слова з опису товару, правила категорії й
  * посилання на рекламу. Claude отримує цей самий перелік і виправляє сам, а людина його бачить.
  */
 
-/** Швидше диктор уже ковтає слова. */
-export const WORDS_PER_SECOND = 2.6;
 const LETTERS_PER_SECOND = 15;
 
 /** Про ставки й виграші не говоримо в жодній категорії. */
@@ -28,9 +28,8 @@ const NEVER_SHOW = [
   ...['зброя', 'зброєю', 'військов', 'солдат', 'червоний хрест', 'кров'],
   ...['weapon', 'rifle', 'soldier', 'blood', 'wound', 'red cross', 'casino', 'coins', 'jackpot'],
 ];
-const PEOPLE = /(?<!\p{L})(?:рук|людин|люди|людей|чоловік|жінк|пальц|долон)/iu;
-
-const wordsIn = (line: string) => line.match(/[\p{L}\p{N}ʼ’'-]+/gu) ?? [];
+/** «Рукавиця» це річ, а не рука. */
+const PEOPLE = /(?<!\p{L})(?:рук(?!ави)|людин|люди|людей|чоловік|жінк|пальц|долон)/iu;
 
 /** Числа без пробілів між тисячами: «1 851 грн» це 1851. */
 const numbersIn = (line: string): string[] =>
@@ -105,13 +104,14 @@ function orderProblems(shots: ScriptShot[]): string[] {
 function shotProblems(shot: ScriptShot, { photos }: Grounds, about: string): string[] {
   const { seconds, text, textAt, voice, facts, make, part, see } = shot;
   const found: string[] = [];
-  const speed = wordsIn(voice).length / seconds;
-  if (speed > WORDS_PER_SECOND) {
+  const said = withoutStress(voice).length;
+  if (said > lettersIn(seconds)) {
     found.push(
-      `диктор не встигне: ${amount(speed)} слова за секунду, а можна ${amount(WORDS_PER_SECOND)}`,
+      `диктор не встигне: у репліці ${said} знаків, а за ${amount(seconds)} с можна ${lettersIn(seconds)}`,
     );
   }
   if (/\d/.test(voice)) found.push('числа для диктора пиши словами');
+  if (/[a-z]/i.test(voice)) found.push('назви для диктора пиши українськими літерами, як їх чути');
   if (textAt >= seconds) found.push('напис зʼявляється, коли кадр уже скінчився');
   const pace = text.join(' ').length / Math.max(seconds - textAt, 0.1);
   if (text.length > 0 && textAt < seconds && pace > LETTERS_PER_SECOND) {
@@ -128,7 +128,7 @@ function shotProblems(shot: ScriptShot, { photos }: Grounds, about: string): str
     if (!allowed.has(number)) found.push(`числа ${number} немає в описі товару`);
   }
 
-  const unknown = ('photos' in make ? make.photos : []).filter((photo) => !photos.includes(photo));
+  const unknown = photosNeeded(shot).filter((photo) => !photos.includes(photo));
   for (const photo of unknown) found.push(`фото «${photo}» в цього товару немає`);
   if (make.way === 'code') {
     const { label, photos: count } = MOTIONS[make.motion];
@@ -175,7 +175,11 @@ const spokenIn = ({ title, idea, ad, shots }: Script) =>
 function wordProblems(script: Script, product: Grounds['product']): string[] {
   const spoken = spokenIn(script);
   const shown = script.shots
-    .flatMap(({ see, make }) => [see, make.way === 'phone' ? make.prompt : ''])
+    .flatMap(({ see, make }) => [
+      see,
+      ...(make.way === 'phone' ? [make.prompt] : []),
+      ...(make.way === 'comfy' ? [make.thing?.phrase, ...Object.values(make.scene)] : []),
+    ])
     .join('\n')
     .toLowerCase();
   const banned = [...NEVER_SAY, ...rulesOf(product.rules).words];
@@ -203,6 +207,14 @@ function sourceProblems({ evidence }: Script, { ads }: Grounds): string[] {
     ...(lacks(false) ? ['немає опори на чужу рекламу, а вона на дошці є'] : []),
   ];
 }
+
+/** Людина попросила сценарії, для яких нічого не треба знімати. */
+export const problemsWithoutPhone = ({ shots }: Script): string[] =>
+  shots.flatMap(({ make }, index) =>
+    make.way === 'phone'
+      ? [`кадр ${index + 1}: телефоном цього разу не знімаємо, візьми code або comfy`]
+      : [],
+  );
 
 /** Сценарії одного заходу мають бути справді різними. `others` це ті, що вже збережено. */
 export function problemsBeside(script: Script, others: Script[]): string[] {

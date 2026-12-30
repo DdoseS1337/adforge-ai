@@ -60,13 +60,32 @@ describe('опис для моделі', () => {
   });
 
   it('щоразу називає товар, місце й те, чого в кадрі бути не може', () => {
-    const scene = scenePrompt('green travel tumbler', SCENES.forest);
+    const scene = scenePrompt('green travel tumbler', SCENES.forest, '4x5');
     expect(scene).toContain('Keep the green travel tumbler exactly as it is');
     expect(scene).toContain(SCENES.forest.place);
     expect(scene).toContain('No people, no added text');
     expect(tallPrompt(SCENES.forest)).toContain(`Above: ${SCENES.forest.above}.`);
     expect(clipPrompt('green travel tumbler', SCENES.forest, 'still')).toContain('Static locked');
     expect(clipPrompt('green travel tumbler', SCENES.forest, 'moving')).not.toContain('Static');
+  });
+
+  it('товар, знятий згори, лежить, і місце довкола видно теж згори', () => {
+    const table = sceneSchema.parse({
+      ...{ title: 'Стіл згори', view: 'above' },
+      place: 'an open notebook and a green leaf at the edges of the frame',
+      surface: 'a dark oak table top',
+      light: 'soft window light',
+      above: 'more of the dark oak table top',
+      below: 'the edge of the dark oak table top',
+      motion: 'The leaf trembles in a light breeze.',
+    });
+    const scene = scenePrompt('grey hip bag', table, '9x16');
+    expect(scene).toContain('It lies flat on a dark oak table top');
+    expect(scene).toContain('Keep the grey hip bag exactly as it is');
+    expect(scene).not.toContain('Its base rests');
+    expect(tallPrompt(table)).toContain('taken straight from above');
+    expect(clipPrompt('grey hip bag', table, 'still')).toContain('lies flat on a dark oak table');
+    expect(tallPrompt(SCENES.forest)).not.toContain('from above');
   });
 });
 

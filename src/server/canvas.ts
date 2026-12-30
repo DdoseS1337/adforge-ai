@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { type FirstFormat, FORMATS, type Format } from '@/domain/studio';
+import { FORMATS, type Format, type Scene } from '@/domain/studio';
 
 /**
  * Полотна для ComfyUI. Один PNG каже моделі все: колір це те, що вона бачить, а непрозоре це те,
@@ -10,10 +10,14 @@ export type Canvas = { data: Buffer; width: number; height: number };
 /** Готова картинка або кадр ролика: лише колір, без прозорості. */
 export type Backdrop = { data: Buffer; width: number; height: number };
 
-/** Яку частку кадру займає товар і на якій висоті стоїть його низ. */
-const PLACES: Record<FirstFormat, { tall: number; wide: number; floor: number }> = {
-  '1x1': { tall: 0.64, wide: 0.66, floor: 0.82 },
-  '4x5': { tall: 0.58, wide: 0.7, floor: 0.79 },
+/**
+ * Найбільший розмір товару й рядок, на якому стоїть його низ, у пікселях кадру. У 9:16 товар такий
+ * самий, як у 4:5, і стоїть там само, де опиниться після домальовування.
+ */
+const PLACES: Record<Format, { tall: number; wide: number; floor: number }> = {
+  '1x1': { tall: 691.2, wide: 712.8, floor: 885.6 },
+  '4x5': { tall: 783, wide: 756, floor: 1066.5 },
+  '9x16': { tall: 783, wide: 756, floor: 1306.5 },
 };
 
 /** Рівне тло студії, яке модель замінить сценою. */
@@ -21,6 +25,9 @@ const BACKDROP = 210;
 
 /** Де в кадрі 9:16 лежить картинка 4:5 і як мʼяко переходить у домальоване. */
 const TALL = { top: 240, middle: 1344, feather: 48 };
+
+/** Вище за цю частку висоти кадру 9:16 товар у сцені не сягає: там вільно для напису. */
+export const ABOVE_PRODUCT = (PLACES['9x16'].floor - PLACES['9x16'].tall) / FORMATS['9x16'].height;
 
 /** Від цього рівня маски піксель вважаємо самим товаром, а не його краєм. */
 const SURE = 230;
@@ -122,13 +129,13 @@ function boxOf(alpha: Buffer, width: number, height: number): Box | null {
 }
 
 /** Куди в кадрі стане товар: по центру, низом на поверхні, не вищий і не ширший за свою частку. */
-function placeOf(box: Box, format: FirstFormat): Box {
-  const { width: W, height: H } = FORMATS[format];
+function placeOf(box: Box, format: Format): Box {
   const { tall, wide, floor } = PLACES[format];
-  const scale = Math.min((tall * H) / box.height, (wide * W) / box.width);
+  const scale = Math.min(tall / box.height, wide / box.width);
   const width = Math.round(box.width * scale);
   const height = Math.round(box.height * scale);
-  return { left: Math.round((W - width) / 2), top: Math.round(floor * H - height), width, height };
+  const left = Math.round((FORMATS[format].width - width) / 2);
+  return { left, top: Math.round(floor - height), width, height };
 }
 
 /** Де й у яких межах стоїть товар на готовій картинці: тексту й тіням туди не можна. */
@@ -142,14 +149,13 @@ export async function productPlace(
     .toBuffer({ resolveWithObject: true });
   const box = boxOf(data, info.width, info.height);
   if (!box) throw new Error('На вирізаному фото немає товару');
-  const place = placeOf(box, format === '1x1' ? '1x1' : '4x5');
+  const place = placeOf(box, format);
   const alpha = await plane(data, info.width, info.height)
     .extract(box)
     .resize({ width: place.width, height: place.height, fit: 'fill' })
     .raw()
     .toBuffer();
-  // У 9:16 картинка 4:5 лежить нижче на висоту домальованого верху.
-  return { ...place, top: place.top + (format === '9x16' ? TALL.top : 0), alpha };
+  return { ...place, alpha };
 }
 
 /** Чи є на вирізаному фото товар: порожня маска або маска на весь кадр це помилка вирізання. */
@@ -163,8 +169,13 @@ export function looksCut(alpha: Buffer): boolean {
 /**
  * Ставить вирізаний товар на рівне тло потрібного формату. Низ тла темніший, а під товаром
  * мʼяка тінь: із цією підказкою модель ставить товар на поверхню, а не підвішує в повітрі.
+ * Товар, знятий згори, лежить, тож у нього тінь довкола.
  */
-export async function placeProduct(cutout: Uint8Array, format: FirstFormat): Promise<Canvas> {
+export async function placeProduct(
+  cutout: Uint8Array,
+  format: Format,
+  view?: Scene['view'],
+): Promise<Canvas> {
   const { width: W, height: H } = FORMATS[format];
   const { data, info } = await sharp(cutout).raw().toBuffer({ resolveWithObject: true });
   // Колір і маску зменшуємо окремо: разом sharp домішав би до країв темне з прозорих місць.
@@ -186,27 +197,13 @@ export async function placeProduct(cutout: Uint8Array, format: FirstFormat): Pro
     plane(mask, info.width, info.height).extract(box).resize(size).raw().toBuffer(),
   ]);
 
-  const base = y0 + h;
-  let [from, to] = [w, 0];
-  for (let y = Math.floor(h * 0.95); y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if ((alpha[y * w + x] ?? 0) <= 128) continue;
-      from = Math.min(from, x);
-      to = Math.max(to, x);
-    }
-  }
-  const foot = { x: x0 + (from + to) / 2, width: Math.max(1, to - from) };
-
+  const shades =
+    view === 'above'
+      ? await shadeAround({ alpha, left: x0, top: y0, width: w, height: h }, W, H)
+      : shadeBelow({ alpha, left: x0, top: y0, width: w, height: h }, W, H);
   const canvas = Buffer.alloc(W * H * 4);
-  for (let y = 0; y < H; y++) {
-    const t = clamp((y - (base - 0.16 * h)) / (0.05 * H));
-    const ground = 1 - 0.15 * t * t * (3 - 2 * t);
-    const dy = (y - base) / Math.max(18, foot.width * 0.13);
-    for (let x = 0; x < W; x++) {
-      const dx = (x - foot.x) / (foot.width * 0.6);
-      const shade = 1 - 0.5 * Math.exp(-1.8 * (dx * dx + dy * dy));
-      canvas.fill(Math.round(BACKDROP * ground * shade), (y * W + x) * 4, (y * W + x) * 4 + 3);
-    }
+  for (let i = 0; i < W * H; i++) {
+    canvas.fill(Math.round(BACKDROP * (shades[i] ?? 1)), i * 4, i * 4 + 3);
   }
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -222,6 +219,50 @@ export async function placeProduct(cutout: Uint8Array, format: FirstFormat): Pro
   return { data: canvas, width: W, height: H };
 }
 
+type Placed = Box & { alpha: Buffer };
+
+/** Підлога темніша за стіну, а найтемніше там, де товар її торкається. */
+function shadeBelow({ alpha, left, top, width: w, height: h }: Placed, W: number, H: number) {
+  const base = top + h;
+  let [from, to] = [w, 0];
+  for (let y = Math.floor(h * 0.95); y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if ((alpha[y * w + x] ?? 0) <= 128) continue;
+      from = Math.min(from, x);
+      to = Math.max(to, x);
+    }
+  }
+  const foot = { x: left + (from + to) / 2, width: Math.max(1, to - from) };
+  const shades = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const t = clamp((y - (base - 0.16 * h)) / (0.05 * H));
+    const ground = 1 - 0.15 * t * t * (3 - 2 * t);
+    const dy = (y - base) / Math.max(18, foot.width * 0.13);
+    for (let x = 0; x < W; x++) {
+      const dx = (x - foot.x) / (foot.width * 0.6);
+      shades[y * W + x] = ground * (1 - 0.5 * Math.exp(-1.8 * (dx * dx + dy * dy)));
+    }
+  }
+  return shades;
+}
+
+/** Товар лежить: темніє вузька смуга довкола нього, трохи більше знизу. */
+async function shadeAround(placed: Placed, W: number, H: number) {
+  const { alpha, left, top, width, height } = placed;
+  const drop = Math.round(H * 0.008);
+  const shape = Buffer.alloc(W * H);
+  for (let y = 0; y < height; y++) {
+    if (top + y + drop < H) {
+      alpha.copy(shape, (top + y + drop) * W + left, y * width, (y + 1) * width);
+    }
+  }
+  const soft = await plane(shape, W, H)
+    .blur(H * 0.012)
+    .raw()
+    .toBuffer();
+  return Float32Array.from(soft, (value) => 1 - 0.45 * (value / 255));
+}
+
 /** Нічого не тримати: усе, разом із товаром, малює модель. */
 export function letGo({ data, width, height }: Canvas): Canvas {
   const free = Buffer.from(data);
@@ -230,26 +271,74 @@ export function letGo({ data, width, height }: Canvas): Canvas {
 }
 
 /** Готова картинка, у якій недоторканний лише товар. Потрібна, щоб оживити її. */
-export async function holdProduct(
-  picture: Uint8Array,
-  format: keyof typeof FORMATS,
-  placed: Canvas,
-): Promise<Canvas> {
+export async function holdProduct(picture: Uint8Array, placed: Canvas): Promise<Canvas> {
   const { data, info } = await rgb(picture);
   const { width, height } = info;
-  // У 9:16 картинка 4:5 лежить нижче на висоту домальованого верху.
-  const down = format === '9x16' ? TALL.top : 0;
-  const rows = format === '9x16' ? TALL.middle : height;
+  if (width !== placed.width || height !== placed.height) {
+    throw new Error('Картинка іншого розміру, ніж полотно з товаром');
+  }
   const canvas = Buffer.alloc(width * height * 4);
-  for (let y = 0; y < height; y++) {
-    const inside = y >= down && y < down + rows;
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      data.copy(canvas, i * 4, i * 3, i * 3 + 3);
-      canvas[i * 4 + 3] = inside ? (placed.data[((y - down) * width + x) * 4 + 3] ?? 0) : 0;
-    }
+  for (let i = 0; i < width * height; i++) {
+    data.copy(canvas, i * 4, i * 3, i * 3 + 3);
+    canvas[i * 4 + 3] = placed.data[i * 4 + 3] ?? 0;
   }
   return { data: canvas, width, height };
+}
+
+type Point = readonly [y: number, x: number];
+
+/** Натягнута ліворуч від точок нитка: де вона пройде в кожному рядку. */
+function threadLeftOf(points: Point[]): (y: number) => number {
+  const bends: Point[] = [];
+  for (const [y, x] of points) {
+    for (;;) {
+      const [before, last] = bends.slice(-2);
+      if (!before || !last) break;
+      const [y0, x0] = before;
+      // Остання точка лежить праворуч від прямої між сусідніми: нитка її не торкнеться.
+      if ((last[1] - x0) * (y - y0) < (x - x0) * (last[0] - y0)) break;
+      bends.pop();
+    }
+    bends.push([y, x]);
+  }
+  return (y) => {
+    const next = Math.max(
+      1,
+      bends.findIndex((bend) => bend[0] >= y),
+    );
+    const [y0, x0] = bends[next - 1] ?? [y, 0];
+    const [y1, x1] = bends[next] ?? [y0, x0];
+    return y1 === y0 ? x0 : x0 + ((x1 - x0) * (y - y0)) / (y1 - y0);
+  };
+}
+
+/** Рівень прозорості просвіту. Графи читають його так: це не товар, але й тут нічого не рухати. */
+const GAP = 64;
+
+/**
+ * Позначає просвіти в товарі: між стійками, у ручці, за петлею. Якщо пустити рух і туди, модель
+ * домальовує товару зайві деталі.
+ */
+export function markGaps({ data, width, height }: Canvas): Canvas {
+  const alpha = (x: number, y: number) => (y * width + x) * 4 + 3;
+  const left: Point[] = [];
+  const right: Point[] = [];
+  for (let y = 0; y < height; y++) {
+    const solid: number[] = [];
+    for (let x = 0; x < width; x++) if ((data[alpha(x, y)] ?? 0) >= 128) solid.push(x);
+    const [first, last] = [solid[0], solid.at(-1)];
+    if (first === undefined || last === undefined) continue;
+    left.push([y, first]);
+    right.push([y, -last]);
+  }
+  const marked = Buffer.from(data);
+  const [from, to] = [threadLeftOf(left), threadLeftOf(right)];
+  for (let y = left[0]?.[0] ?? height; y <= (left.at(-1)?.[0] ?? -1); y++) {
+    for (let x = Math.ceil(from(y)); x <= -to(y); x++) {
+      marked[alpha(x, y)] = Math.max(GAP, marked[alpha(x, y)] ?? 0);
+    }
+  }
+  return { data: marked, width, height };
 }
 
 /** Картинка 4:5 посередині кадру 9:16: згори й знизу сірі смуги, які домалює модель. */

@@ -16,7 +16,15 @@ import {
 import { parseMoney } from '@/domain/money';
 import { isReading } from '@/domain/order-query';
 import { RULES, type RulesKey } from '@/domain/rules';
-import { captionSchema, SCRIPT_REASONS, type ScriptReason, scriptSchema } from '@/domain/script';
+import {
+  captionSchema,
+  SCRIPT_REASONS,
+  type ScriptReason,
+  type ScriptsOrder,
+  scriptSchema,
+  scriptsOrderSchema,
+  voiceSchema,
+} from '@/domain/script';
 import {
   adTextSchema,
   batchSchema,
@@ -49,6 +57,8 @@ import {
   deleteProductPhoto,
   judgeScript,
   launchScript,
+  REDRAWS,
+  type Redraw,
   redrawFrame,
   requireWords,
   updateScript,
@@ -329,11 +339,11 @@ export async function startJobAction(slug: string, task: Exclude<Task, 'scripts'
 }
 
 /** Доручає Claude написати сценарії для товару. Без опису й ціни йому нема на що спертися. */
-export async function writeScriptsAction(slug: string, productId: string) {
+export async function writeScriptsAction(slug: string, order: ScriptsOrder) {
   return run(slug, async (workspace) => {
-    const id = z.uuid().parse(productId);
-    await requireWords(workspace.id, id);
-    await startJob(workspace, 'scripts', await thisApp(), id);
+    const wanted = scriptsOrderSchema.parse(order);
+    await requireWords(workspace.id, wanted.product);
+    await startJob(workspace, 'scripts', await thisApp(), wanted);
   });
 }
 
@@ -494,7 +504,11 @@ export async function judgeScriptAction(
 const frame = z.number().int().min(0).max(5);
 const scriptChanges = z
   .object({
-    shot: z.object({ index: frame, text: captionSchema }),
+    shot: z.object({
+      index: frame,
+      text: captionSchema.optional(),
+      voice: voiceSchema.optional(),
+    }),
     ad: scriptSchema.shape.ad,
   })
   .partial()
@@ -516,9 +530,18 @@ export async function launchScriptAction(slug: string, id: string, batch: string
   );
 }
 
-export async function redrawFrameAction(slug: string, id: string, index: number, batch: string) {
+export async function redrawFrameAction(
+  slug: string,
+  id: string,
+  index: number,
+  from: Redraw,
+  batch: string,
+) {
   return run(slug, (workspace) =>
-    redrawFrame(workspace.id, z.uuid().parse(id), frame.parse(index), batchSchema.parse(batch)),
+    redrawFrame(
+      ...([workspace.id, z.uuid().parse(id), frame.parse(index)] as const),
+      ...([batchSchema.parse(batch), z.enum(REDRAWS).parse(from)] as const),
+    ),
   );
 }
 

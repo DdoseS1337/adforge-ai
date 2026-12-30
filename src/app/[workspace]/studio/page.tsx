@@ -6,6 +6,7 @@ import { readBudget } from '@/server/budget';
 import { engineOf } from '@/server/comfy';
 import { type ProductBrief, readBrief } from '@/server/scripts';
 import { listProducts } from '@/server/studio';
+import { speakerOf } from '@/server/voice';
 import { buttonClass } from '@/ui/controls';
 import { studioUrl } from '@/ui/urls';
 import { currentWorkspace } from '../workspace';
@@ -75,6 +76,7 @@ export default async function StudioPage({
             script={opened}
             rules={product.rules}
             prices={prices}
+            voiced={speakerOf() !== null}
           />
           {others.map((script) => (
             <div

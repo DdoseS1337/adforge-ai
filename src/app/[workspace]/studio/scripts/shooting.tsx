@@ -1,6 +1,6 @@
 'use client';
 
-import { RotateCw, Trash2, Upload } from 'lucide-react';
+import { Play, RotateCw, Trash2, Upload } from 'lucide-react';
 import { deleteShotAction, redrawFrameAction } from '@/app/actions';
 import { type ScriptShot, secondsLabel } from '@/domain/script';
 import { type Prices, pathOf, quoteAll } from '@/domain/studio';
@@ -67,7 +67,10 @@ function Task({ shot, index }: { shot: ScriptShot; index: number }) {
       <p>{see}</p>
       {make.way === 'phone' && <p className="mt-1 text-muted">{make.tip}</p>}
       {make.way === 'comfy' && (
-        <p className="mt-1 text-muted">Сцена для ComfyUI: {make.scene.title}.</p>
+        <p className="mt-1 text-muted">
+          Сцена для ComfyUI: {make.scene.title}
+          {make.thing && `, у ній фото «${make.thing.photo}»`}.
+        </p>
       )}
       {make.way === 'phone' && voice && (
         <p className="mt-1 text-muted">Якщо говориш за кадром: «{voice}»</p>
@@ -97,7 +100,9 @@ function Material({
   const upload = useUpload(`/api/${workspace}/upload/take`);
   const { make } = shot;
   const taken = file?.kind === 'take' ? file : null;
-  const price = make.way === 'comfy' && prices && quoteAll(prices, pathOf('scene', true));
+  const ways = make.way === 'comfy' && prices && !taken && (file || error);
+  const again = ways && quoteAll(prices, pathOf('scene', true));
+  const motion = ways && file && quoteAll(prices, ['clip']);
 
   const send = (video: File | undefined) => {
     if (!video) return;
@@ -160,16 +165,32 @@ function Material({
             Опис для відеомоделі
           </CopyButton>
         )}
-        {price && !taken && (file || error) && (
+        {again && (
           <Button
             tone="quiet"
             compact
-            disabled={ordering || drawing || !price.fits}
-            title={price.text}
-            onClick={() => order((batch) => redrawFrameAction(workspace, scriptId, index, batch))}
+            disabled={ordering || drawing || !again.fits}
+            title={again.text}
+            onClick={() =>
+              order((batch) => redrawFrameAction(workspace, scriptId, index, 'scene', batch))
+            }
           >
             <RotateCw aria-hidden />
             Намалювати ще раз
+          </Button>
+        )}
+        {motion && (
+          <Button
+            tone="quiet"
+            compact
+            disabled={ordering || drawing || !motion.fits}
+            title={`Те саме місце, інший рух. ${motion.text}`}
+            onClick={() =>
+              order((batch) => redrawFrameAction(workspace, scriptId, index, 'clip', batch))
+            }
+          >
+            <Play aria-hidden />
+            {file?.kind === 'clip' ? 'Оживити ще раз' : 'Оживити'}
           </Button>
         )}
       </div>

@@ -1,8 +1,17 @@
 import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
-import { bestFile, type Script } from '@/domain/script';
+import { type AdCard, isOurs } from '@/domain/ad';
+import { bestFile, type Grounds, MAIN_PHOTO, type Script } from '@/domain/script';
+import { problemsOf } from '@/domain/script-check';
 import { inWorkspace, type Tx } from '../db';
 import { UserError } from '../errors';
-import { productPhotos, products, scripts, shots } from '../schema';
+import {
+  type Product,
+  type ProductPhoto,
+  productPhotos,
+  products,
+  scripts,
+  shots,
+} from '../schema';
 import { type FilmSource, photosOf, type ShotFile } from './make';
 
 export type KeptFile = ShotFile & { id: string; length: number | null };
@@ -19,7 +28,7 @@ export async function filesOf(
     .where(
       and(
         inArray(shots.scriptId, scriptIds),
-        inArray(shots.kind, ['take', 'clip', 'tall']),
+        ...[inArray(shots.kind, ['take', 'clip', 'scene', 'tall']), eq(shots.format, '9x16')],
         eq(shots.status, 'done'),
         or(isNull(shots.verdict), eq(shots.verdict, 'accepted')),
       ),
@@ -39,11 +48,31 @@ export async function filesOf(
   return found;
 }
 
-/** Усе, з чого складається ролик. Слова можна передати свої: ролик збираємо за тими, що були. */
+export const photosFor = (tx: Tx, productId: string) =>
+  tx
+    .select()
+    .from(productPhotos)
+    .where(eq(productPhotos.productId, productId))
+    .orderBy(productPhotos.createdAt, productPhotos.id);
+
+/** З чим звіряємо сценарій: опис товару, підписи фото й номери реклам на дошці. */
+export const groundsOf = (product: Product, more: ProductPhoto[], board: AdCard[]): Grounds => ({
+  product,
+  photos: [MAIN_PHOTO, ...more.map(({ label }) => label)],
+  ads: board.map((ad) => ({ no: ad.no, own: isOurs(ad) })),
+});
+
+/** Ролик збирається лише за сценарієм без зауважень. */
+export function requireClean(words: Script, grounds: Grounds) {
+  const [problem] = problemsOf(words, grounds);
+  if (problem) throw new UserError(`Спершу виправ сценарій: ${problem}.`);
+}
+
+/** Усе, з чого складається ролик. Якщо дано рекламу з дошки, сценарій ще й перевіряється. */
 export function sourceOf(
   workspaceId: string,
   scriptId: string,
-  words?: Script,
+  board?: AdCard[],
 ): Promise<FilmSource> {
   return inWorkspace(workspaceId, async (tx) => {
     const [found] = await tx
@@ -54,11 +83,9 @@ export function sourceOf(
       .limit(1);
     if (!found) throw new UserError('Такого сценарію вже немає.');
     const { product } = found;
-    const script = words ?? found.script.words;
-    const more = await tx
-      .select()
-      .from(productPhotos)
-      .where(eq(productPhotos.productId, product.id));
+    const script = found.script.words;
+    const more = await photosFor(tx, product.id);
+    if (board) requireClean(script, groundsOf(product, more, board));
     const files = (await filesOf(tx, [scriptId])).get(scriptId);
     return {
       workspaceId,

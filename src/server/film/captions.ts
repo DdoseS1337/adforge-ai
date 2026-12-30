@@ -34,11 +34,21 @@ export function sizeFor(pen: Pen, lines: string[], room: number, largest: number
 export type Plate = { size: number; height: number; padding: number };
 const plateOf = (size: number): Plate => ({ size, height: size * 1.26, padding: size * 0.26 });
 
+/** Дрібнішим напис не робимо навіть тоді, коли він трохи закриє річ. */
+const SMALLEST = 96;
+
 /** Напис кадру. Повертає, де він скінчився: нижче стає річ. */
-export function captionPlate(pen: Pen, lines: string[]): Plate & { bottom: number } {
-  const size = sizeFor(pen, lines, ROOM - LARGEST * 0.52, LARGEST);
-  const plate = plateOf(size);
-  return { ...plate, bottom: SAFE.top + 16 + lines.length * (plate.height + LINE_GAP) };
+export function captionPlate(
+  pen: Pen,
+  lines: string[],
+  /** Лінія, до якої напис має вміститися, якщо річ у кадрі вже стоїть. */
+  floor: number = Number.POSITIVE_INFINITY,
+): Plate & { bottom: number } {
+  const top = SAFE.top + 16;
+  const fits = ((floor - top) / lines.length - LINE_GAP) / plateOf(1).height;
+  const largest = Math.min(LARGEST, Math.max(SMALLEST, fits));
+  const plate = plateOf(sizeFor(pen, lines, ROOM - LARGEST * 0.52, largest));
+  return { ...plate, bottom: top + lines.length * (plate.height + LINE_GAP) };
 }
 
 /** Рядок на плашці з центром у точці. */
@@ -73,9 +83,10 @@ export function drawCaption(
   { plate, accent }: Palette,
   /** Секунди від появи напису. */
   time: number,
+  floor?: number,
 ) {
   if (time < 0 || lines.length === 0) return;
-  const { size, height, padding } = captionPlate(pen, lines);
+  const { size, height, padding } = captionPlate(pen, lines, floor);
   const pulse = 1 + echo(time % BEAT, 9) * 0.018;
   for (const [index, line] of lines.entries()) {
     const share = span(time, index * 0.13, index * 0.13 + 0.2);

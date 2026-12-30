@@ -3,7 +3,10 @@ import { ideaCode } from './codes';
 import type { Script } from './script';
 import { latin } from './slug';
 
-/** Формати реклами. З 1:1 і 4:5 починаємо, а 9:16 домальовуємо навколо прийнятої 4:5. */
+/**
+ * Формати реклами. Окремі картинки починаються з 1:1 і 4:5, а 9:16 домальовується навколо прийнятої
+ * 4:5. Кадр сценарію малюється відразу у 9:16.
+ */
 export const FORMATS = {
   '1x1': { label: '1:1', width: 1080, height: 1080 },
   '4x5': { label: '4:5', width: 1080, height: 1350 },
@@ -30,8 +33,8 @@ export type RemoteKind = (typeof REMOTE_KINDS)[number];
 export const isRemote = (kind: ShotKind): kind is RemoteKind =>
   (REMOTE_KINDS as readonly ShotKind[]).includes(kind);
 
-/** Що ComfyUI малює після цього файла сам, коли робить кадр для сценарію: аж до ролика 9:16. */
-const NEXT: Partial<Record<ShotKind, RemoteKind>> = { scene: 'tall', tall: 'clip' };
+/** Що ComfyUI малює після цього файла сам, коли робить кадр для сценарію: картинка одразу оживає. */
+const NEXT: Partial<Record<ShotKind, RemoteKind>> = { scene: 'clip' };
 export const nextOf = (kind: ShotKind) => NEXT[kind] ?? null;
 
 /** Усе, що намалюється з одного замовлення. Поза сценарієм кожен крок вирішує людина. */
@@ -105,6 +108,12 @@ export const sceneSchema = z.object({
   above: words('What one would see above the frame, continuing the same photograph'),
   below: words('What one would see below the frame, continuing the same photograph'),
   motion: words('Two or three small movements in the background, full sentences'),
+  view: z
+    .enum(['above'])
+    .optional()
+    .describe(
+      'Set it only when the product was photographed from above, lying flat. Then the whole scene is seen straight from above too: no horizon and no sky in any field',
+    ),
 });
 export type Scene = z.infer<typeof sceneSchema>;
 
@@ -155,6 +164,8 @@ export const typeset = (text: string) =>
 /** Усе, що треба, щоб зробити такий самий файл ще раз. */
 export type Recipe = {
   scene?: Scene;
+  /** Що стоїть у сцені, якщо це не основне фото товару. */
+  thing?: { sha256: string; phrase: string };
   camera?: Camera;
   text?: AdText;
   /** Ролик за сценарієм: слова сценарію на той час і файл кожного кадру. */
@@ -169,6 +180,8 @@ export type FilmRecipe = {
   files: (string | null)[];
   /** Номери кадрів, замість яких стоїть ескіз. Поки вони є, це чернетка. */
   sketches: number[];
+  /** Чий голос звучить. Немає: ролик зібрано без диктора. */
+  voice?: string | null;
 };
 
 /** Номер замовлення складає сторінка: за ним той самий натиск двічі не спрацює. */

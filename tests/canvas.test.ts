@@ -8,6 +8,7 @@ import {
   isUntouched,
   letGo,
   looksCut,
+  markGaps,
   maskInside,
   placeProduct,
   productPlace,
@@ -146,12 +147,70 @@ describe('товар на полотні', () => {
 
   it('для ролика тримає товар на тому самому місці й у 9:16', async () => {
     const picture = await plain(1080, 1920, '#7d9a86');
-    const held = await holdProduct(picture, '9x16', await placeProduct(cutout, '4x5'));
+    const held = await holdProduct(picture, await placeProduct(cutout, '9x16'));
     const { left, top, width, height } = await productPlace(cutout, '9x16');
     const middle = left + Math.round(width / 2);
     expect(pixel(held, middle, top + Math.round(height / 2))[3]).toBe(255);
     expect(pixel(held, middle, top - 12)[3]).toBe(0);
     expect(pixel(held, middle, top + height + 12)[3]).toBe(0);
+  });
+});
+
+describe('просвіти в товарі', () => {
+  const WIDE = 60;
+  /** Полотно, на якому непрозоре лише те, про що каже inside. */
+  const shaped = (inside: (x: number, y: number) => boolean): Canvas => {
+    const data = Buffer.alloc(WIDE * WIDE * 4, 90);
+    for (let y = 0; y < WIDE; y++) {
+      for (let x = 0; x < WIDE; x++) data[(y * WIDE + x) * 4 + 3] = inside(x, y) ? 255 : 0;
+    }
+    return { data, width: WIDE, height: WIDE };
+  };
+  const level = (canvas: Canvas, x: number, y: number) => pixel(canvas, x, y)[3];
+
+  it('позначено між стійками й під дугою, а довкола товару ні', () => {
+    // Ворота: дві стійки й перекладина, а внизу порожньо.
+    const gate = shaped(
+      (x, y) => y >= 10 && y < 50 && x >= 10 && x < 50 && (y < 15 || x < 15 || x >= 45),
+    );
+    const marked = markGaps(gate);
+    expect(level(marked, 12, 30)).toBe(255);
+    expect(level(marked, 30, 30)).toBe(64);
+    expect(level(marked, 30, 49)).toBe(64);
+    for (const [x, y] of [
+      [5, 30],
+      [55, 30],
+      [30, 5],
+      [30, 52],
+    ] as const) {
+      expect(level(marked, x, y)).toBe(0);
+    }
+    // Колір і саме полотно лишилися тими самими.
+    expect(pixel(marked, 30, 30).slice(0, 3)).toEqual([90, 90, 90]);
+    expect(level(gate, 30, 30)).toBe(0);
+  });
+
+  it('немає в суцільному товарі, а в склі позначати нічого', () => {
+    const solid = shaped((x, y) => Math.abs(x - 30) + Math.abs(y - 30) <= 18);
+    expect(markGaps(solid).data.equals(solid.data)).toBe(true);
+    expect(markGaps(letGo(solid)).data.equals(letGo(solid).data)).toBe(true);
+  });
+});
+
+describe('товар, знятий згори', () => {
+  it('має тінь довкола, а не під собою', async () => {
+    const lying = await placeProduct(cutout, '4x5', 'above');
+    const standing = await placeProduct(cutout, '4x5');
+    const { left, top, width, height } = await productPlace(cutout, '4x5');
+    const level = (canvas: Canvas, x: number, y: number) => pixel(canvas, x, y)[0] ?? 0;
+    const [middle, center] = [left + Math.round(width / 2), top + Math.round(height / 2)];
+    // Збоку від товару темніше, лише коли він лежить, а вся поверхня далі рівна.
+    expect(level(lying, left - 6, center)).toBeLessThan(level(standing, left - 6, center) - 20);
+    expect(level(lying, middle, top + height + 8)).toBeLessThan(180);
+    expect(level(lying, 20, 20)).toBe(level(lying, 20, 1300));
+    expect(level(standing, 20, 20)).toBeGreaterThan(level(standing, 20, 1300) + 20);
+    // Сам товар однаковий.
+    expect(pixel(lying, middle, center)).toEqual(pixel(standing, middle, center));
   });
 });
 

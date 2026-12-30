@@ -7,7 +7,10 @@ import { media, productPhotos, products, shots } from './schema';
 export async function isUsed(tx: Tx, sha256: string): Promise<boolean> {
   const { rows } = await tx.execute<{ used: boolean }>(sql`
     select exists (select from ${media} where ${media.sha256} = ${sha256})
-      or exists (select from ${shots} where ${shots.sha256} = ${sha256})
+      or exists (
+        select from ${shots}
+        where ${shots.sha256} = ${sha256} or ${shots.recipe}->'thing'->>'sha256' = ${sha256}
+      )
       or exists (select from ${productPhotos} where ${productPhotos.sha256} = ${sha256})
       or exists (
         select from ${products}

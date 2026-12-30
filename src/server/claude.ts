@@ -3,7 +3,7 @@ import path from 'node:path';
 import { awaitsAnalysis } from '@/domain/ad';
 import { closingWords } from '@/domain/answer';
 import { inParts } from '@/domain/parts';
-import { SCRIPTS_AT_ONCE } from '@/domain/script';
+import { SCRIPTS_AT_ONCE, type ScriptsOrder } from '@/domain/script';
 import { plural } from '@/domain/time';
 import { type Report, syncAccount } from './account';
 import { listAds } from './ads';
@@ -29,8 +29,8 @@ export type Task = 'analyze' | 'ideas' | 'collect' | 'sync' | 'scripts';
 
 export type Job = {
   task: Task;
-  /** Товар, для якого пишуться сценарії. */
-  product: string | null;
+  /** Для чого пишуться сценарії. */
+  scripts: ScriptsOrder | null;
   status: 'running' | 'done' | 'failed';
   /** Скільки реклам, ідей або брендів зроблено і скільки всього. null, якщо наперед невідомо. */
   done: number;
@@ -83,7 +83,7 @@ export async function startJob(
   workspace: Workspace,
   task: Task,
   origin: string,
-  product: string | null = null,
+  order: ScriptsOrder | null = null,
 ): Promise<Job> {
   const current = jobOf(workspace.id);
   if (current?.status === 'running') return current;
@@ -96,7 +96,7 @@ export async function startJob(
     scripts: () => SCRIPTS_AT_ONCE,
   }[task];
   const job: Job = {
-    ...{ task, product, status: 'running', done: 0, message: null },
+    ...{ task, scripts: order, status: 'running', done: 0, message: null },
     total: await total(),
   };
   jobs.set(workspace.id, job);
@@ -156,15 +156,13 @@ async function suggest(workspace: Workspace, job: Job, origin: string): Promise<
 /** Захід, у якому Claude за проханням із кнопки саме пише сценарії цього товару. */
 export function writingFor(workspaceId: string, product: string): Job | null {
   const job = jobOf(workspaceId);
-  const writes = job?.task === 'scripts' && job.status === 'running' && job.product === product;
-  return writes ? job : null;
+  return job?.status === 'running' && job.scripts?.product === product ? job : null;
 }
 
 async function write(workspace: Workspace, job: Job, origin: string): Promise<string> {
-  const { product } = job;
-  if (!product) throw new Error('Обери товар, для якого писати сценарії.');
+  if (!job.scripts) throw new Error('Обери товар, для якого писати сценарії.');
   job.message = 'Claude читає опис товару, твої цифри й рекламу на дошці.';
-  const prompt = scriptsPrompt(workspace.slug, product);
+  const prompt = scriptsPrompt(workspace.slug, job.scripts);
   const onTool = (tool: string) => {
     if (tool === 'get_ad') job.message = 'Claude подивився рекламу й пише перший сценарій.';
   };

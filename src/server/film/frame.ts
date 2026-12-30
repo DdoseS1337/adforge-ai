@@ -1,4 +1,5 @@
 import type { Motion, Theme } from '@/domain/script';
+import { ABOVE_PRODUCT } from '../canvas';
 import { backdrop } from './backdrop';
 import { captionPlate, drawCaption, drawLine, drawText, sizeFor } from './captions';
 import {
@@ -26,8 +27,11 @@ export type FilmShot = {
   textAt: number;
   content:
     | { kind: 'motion'; motion: Motion; photos: Photo[] }
-    /** Справжнє відео або картинка на весь кадр. Поверх можна покласти до двох фото. */
-    | { kind: 'footage'; photos: Photo[] }
+    /**
+     * Справжнє відео або картинка на весь кадр. Поверх можна покласти до двох фото.
+     * drawn: це сцена зі студії, і де в ній стоїть товар, відомо.
+     */
+    | { kind: 'footage'; photos: Photo[]; drawn: boolean }
     /** Кадру ще немає: на його місці річ у видошукачі й слова, що тут буде. */
     | { kind: 'sketch'; photo: Photo | null; label: string; note: string };
   /** Попередження категорії. Воно є лише в останньому кадрі. */
@@ -42,6 +46,14 @@ export const lengthOf = ({ shots }: Film) => shots.reduce((sum, { seconds }) => 
 
 /** Найдальший поштовх камери від удару, у пікселях. */
 const JOLT = 26;
+
+/**
+ * Сцену зі студії наближаємо більше й від верхнього краю: товар опускається під напис.
+ * lift це запас угорі, щоб поштовх не відкрив краю картинки.
+ */
+const DRAWN = { zoom: 1.08, lift: 14 };
+/** Лінія, під якою в такій сцені починається товар. */
+const DRAWN_FLOOR = HEIGHT * ABOVE_PRODUCT * DRAWN.zoom - DRAWN.lift - 10;
 
 type Moment = {
   /** Секунди від початку кадру. */
@@ -66,15 +78,18 @@ export function drawFrame(
   pen.save();
   pen.clearRect(0, 0, WIDTH, HEIGHT);
   // Поштовх і легкий наїзд на початку кожного кадру: склейка відчувається як удар.
-  const zoom = 1.03 + echo(time, 9) * 0.06;
-  pen.translate(WIDTH / 2, HEIGHT / 2);
+  const drawn = content.kind === 'footage' && content.drawn && picture !== null;
+  const zoom = (drawn ? DRAWN.zoom : 1.03) + echo(time, 9) * 0.06;
+  const pivot = drawn ? 0 : HEIGHT / 2;
+  pen.translate(WIDTH / 2, pivot - (drawn ? DRAWN.lift : 0));
   pen.scale(zoom, zoom);
   pen.translate(
     -WIDTH / 2 + Math.sin(time * 83) * JOLT * jolt,
-    -HEIGHT / 2 + Math.cos(time * 71) * JOLT * jolt,
+    -pivot + Math.cos(time * 71) * JOLT * jolt,
   );
 
-  const caption = shot.isPrice ? null : captionPlate(pen, lines);
+  const floor = drawn ? DRAWN_FLOOR : undefined;
+  const caption = shot.isPrice ? null : captionPlate(pen, lines, floor);
   const room: Rect = shot.isPrice
     ? { x: 150, y: SAFE.top - 10, width: WIDTH - 300, height: shot.warning ? 330 : 470 }
     : {
@@ -97,7 +112,7 @@ export function drawFrame(
   pen.restore();
 
   if (shot.isPrice) drawPrice(pen, shot, room, palette, time);
-  else drawCaption(pen, lines, palette, time - textAt);
+  else drawCaption(pen, lines, palette, time - textAt, floor);
   flash(pen, time, 0.5);
   if (hit !== null) flash(pen, time - hit, 0.75);
 }

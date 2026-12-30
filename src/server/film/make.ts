@@ -11,9 +11,11 @@ import {
   WAYS,
 } from '@/domain/script';
 import { FORMATS, isVideo } from '@/domain/studio';
+import { placeLines } from '@/domain/voice';
 import { filePath } from '../media';
 import type { Product, Shot } from '../schema';
-import { FPS, hasSound, readFrames, type Voice, writeFilm } from '../video';
+import { type Footage, FPS, hasSound, type Line, readFrames, writeFilm } from '../video';
+import { type Recording, type Speaker, speak, speakerOf } from '../voice';
 import { drawFrame, type Film, type FilmShot, lengthOf } from './frame';
 import { type Canvas, HEIGHT, loadFonts, PALETTES, type Photo, preparePhoto, WIDTH } from './kit';
 import { soundtrack } from './sound';
@@ -89,10 +91,15 @@ type Purpose = 'film' | 'still';
 export const isSketch = ({ make }: ScriptShot, file: ShotFile | null) =>
   !file && make.way !== 'code';
 
+/** Річ, яку показує ескіз. */
+const mainIn = ({ make }: ScriptShot) =>
+  (make.way === 'comfy' ? make.thing?.photo : null) ?? MAIN_PHOTO;
+
 /** Підписи фото, які буде видно в кадрі. */
-export function photosIn({ make }: ScriptShot, file: ShotFile | null): string[] {
+export function photosIn(shot: ScriptShot, file: ShotFile | null): string[] {
+  const { make } = shot;
   if (file) return make.way === 'comfy' ? make.photos : [];
-  return make.way === 'code' ? make.photos : [MAIN_PHOTO];
+  return make.way === 'code' ? make.photos : [mainIn(shot)];
 }
 
 async function shotOf(
@@ -121,6 +128,7 @@ async function shotOf(
       return {
         kind: 'footage',
         photos: await Promise.all(over.map((label) => load(label, STICKER))),
+        drawn: make.way === 'comfy' && file.kind !== 'take',
       };
     }
     if (make.way === 'code') {
@@ -133,7 +141,7 @@ async function shotOf(
     }
     return {
       kind: 'sketch',
-      photo: await load(MAIN_PHOTO, 700),
+      photo: await load(mainIn(shot), 700),
       label: make.way === 'phone' ? 'Зняти телефоном' : `Намалює ${WAYS.comfy.label}`,
       note: purpose === 'film' ? shot.see : '',
     };
@@ -207,7 +215,8 @@ async function* picturesOf(
     for (let index = 0; index < frames; index++) {
       const zoom = 1 + 0.1 * (index / frames);
       const [width, height] = [WIDTH * zoom, HEIGHT * zoom];
-      pen.drawImage(picture, (WIDTH - width) / 2, (HEIGHT - height) / 2, width, height);
+      // Наближаємо від верхнього краю: так товар не заходить під напис.
+      pen.drawImage(picture, (WIDTH - width) / 2, 0, width, height);
       yield canvas;
     }
     return;
@@ -255,18 +264,33 @@ async function* framesFor(
 }
 
 /** Відео, у яких є звук, і мить, з якої його чути. */
-async function voicesOf({ workspaceId, files }: FilmSource, { shots }: Film): Promise<Voice[]> {
-  const voices: Voice[] = [];
+async function footageOf({ workspaceId, files }: FilmSource, { shots }: Film): Promise<Footage[]> {
+  const heard: Footage[] = [];
   let at = 0;
   for (const [index, { seconds }] of shots.entries()) {
     const file = files[index];
     if (file && isVideo(file)) {
       const place = filePath(workspaceId, file.sha256, 'original');
-      if (await hasSound(place)) voices.push({ file: place, at, seconds });
+      if (await hasSound(place)) heard.push({ file: place, at, seconds });
     }
     at += seconds;
   }
-  return voices;
+  return heard;
+}
+
+/** Начитує слова диктора й розкладає їх за кадрами. */
+async function linesOf(
+  { workspaceId, script }: FilmSource,
+  speaker: Speaker,
+  signal?: AbortSignal,
+): Promise<Line[]> {
+  const said: (Recording & { start: number })[] = [];
+  let start = 0;
+  for (const { voice, seconds } of script.shots) {
+    if (voice) said.push({ ...(await speak(workspaceId, voice, speaker, signal)), start });
+    start += seconds;
+  }
+  return placeLines(said, start);
 }
 
 export type MadeFilm = {
@@ -275,6 +299,8 @@ export type MadeFilm = {
   cover: Buffer;
   /** Номери кадрів, замість яких стоїть ескіз. */
   sketches: number[];
+  /** Чий голос звучить. null: ролик без диктора. */
+  voice: string | null;
 };
 
 /** Малює й озвучує ролик. На звичайному компʼютері це довше за сам ролик, але без сервера. */
@@ -284,17 +310,20 @@ export async function makeFilm(source: FilmSource, signal?: AbortSignal): Promis
   const shots: FilmShot[] = [];
   for (const index of script.shots.keys()) shots.push(await shotOf(source, index, 'film'));
   const film: Film = { theme: script.theme, shots };
+  const speaker = speakerOf();
+  const lines = speaker ? await linesOf(source, speaker, signal) : [];
+  const seconds = lengthOf(film);
   const video = await writeFilm(
     framesFor(source, film, signal),
+    FORMAT,
     {
-      format: FORMAT,
-      sound: soundtrack(film, lengthOf(film)),
-      voices: await voicesOf(source, film),
+      ...{ music: soundtrack(film, seconds), seconds },
+      ...{ footage: await footageOf(source, film), lines },
     },
     signal,
   );
   return {
-    video,
+    ...{ video, voice: speaker && lines.length > 0 ? speaker.voice : null },
     cover: await drawStill(source, 0),
     sketches: script.shots.flatMap((shot, index) =>
       isSketch(shot, files[index] ?? null) ? [index] : [],

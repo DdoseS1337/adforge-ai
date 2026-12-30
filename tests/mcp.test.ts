@@ -219,6 +219,7 @@ describe('Claude пише сценарії через MCP', () => {
     expect(text).toContain('Категорія: Медичні вироби.');
     expect(text).toContain('- обіцяти результат');
     expect(text).toContain('Підписи фото: Товар, Кришка.');
+    expect(text).toContain('Без тла, тож можуть стояти в сцені comfy (thing): Кришка.');
     expect(text).toContain('ComfyUI не підключено');
     expect(text).toContain('Сценаріїв ще не було.');
     expect(content.filter(({ type }) => type === 'image')).toHaveLength(2);

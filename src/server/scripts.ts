@@ -1,16 +1,18 @@
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { type AdCard, isOurs, ownerName } from '@/domain/ad';
 import type { IdeaInput } from '@/domain/analysis';
 import {
-  type Grounds,
+  isStill,
   MAIN_PHOTO,
   MAX_PHOTOS,
+  photosNeeded,
   type Script,
   type ScriptReason,
   type ScriptShot,
 } from '@/domain/script';
-import { problemsBeside, problemsOf } from '@/domain/script-check';
+import { problemsBeside, problemsOf, problemsWithoutPhone } from '@/domain/script-check';
 import { isOpen, type ShotStatus } from '@/domain/studio';
 import { findForeign, listAds } from './ads';
 import { cutOut, maskInside, show } from './canvas';
@@ -19,9 +21,16 @@ import { inWorkspace, type Tx } from './db';
 import { databaseCode, UserError } from './errors';
 import { dropUnused } from './files';
 import { drawStill, photosIn, photosOf } from './film/make';
-import { filesOf, type KeptFile, sourceOf } from './film/source';
+import {
+  filesOf,
+  groundsOf,
+  type KeptFile,
+  photosFor,
+  requireClean,
+  sourceOf,
+} from './film/source';
 import { insertIdea } from './ideas';
-import { MediaError, storeCover, storeUpload, videoType } from './media';
+import { filePath, MediaError, storeCover, storeUpload, videoType } from './media';
 import { type Draft, newKey, place } from './queue';
 import {
   ideas,
@@ -62,6 +71,8 @@ export type ScriptFilm = {
   sketches: number[];
   /** Відтоді змінилися слова або кадри, тож ролик варто зібрати ще раз. */
   stale: boolean;
+  /** Чий голос у ньому звучить. null: ролик без диктора. */
+  voice: string | null;
 };
 
 export type ScriptCard = Pick<
@@ -83,26 +94,12 @@ export type ProductBrief = {
   scripts: ScriptCard[];
 };
 
-const photosFor = (tx: Tx, productId: string) =>
-  tx
-    .select()
-    .from(productPhotos)
-    .where(eq(productPhotos.productId, productId))
-    .orderBy(productPhotos.createdAt, productPhotos.id);
-
-/** З чим звіряємо сценарій: опис товару, підписи фото й номери реклам на дошці. */
-const groundsOf = (product: Product, more: ProductPhoto[], board: AdCard[]): Grounds => ({
-  product,
-  photos: [MAIN_PHOTO, ...more.map(({ label }) => label)],
-  ads: board.map((ad) => ({ no: ad.no, own: isOurs(ad) })),
-});
-
 /** Чужу рекламу впізнають за заголовком, а в наших він часто лише «Купити». */
 const nameOf = (ad: AdCard | undefined) =>
   ad ? (!isOurs(ad) && ad.title) || ownerName(ad) : 'Уже немає на дошці';
 
 /** Міняємо, коли кадри починають малюватися інакше: інакше браузер показував би старі. */
-const DRAWING = 1;
+const DRAWING = 2;
 
 function stillOf(
   script: Script,
@@ -184,18 +181,58 @@ function filmOf(film: Shot | null, words: Script, now: (KeptFile | null)[]): Scr
     status === 'done' &&
     (JSON.stringify(recipe.film?.script) !== JSON.stringify(words) ||
       JSON.stringify(recipe.film?.files) !== JSON.stringify(files));
-  return { id, status, error, verdict, sketches: recipe.film?.sketches ?? [], stale };
+  const { sketches = [], voice = null } = recipe.film ?? {};
+  return { id, status, error, verdict, sketches, stale, voice };
 }
+
+/** Фото без тла. Файл за своїм відбитком не міняється, тож дивимося на нього один раз. */
+const cutPhotos = new Map<string, Promise<boolean>>();
+
+export function isCut(workspaceId: string, sha256: string): Promise<boolean> {
+  const known = cutPhotos.get(sha256);
+  if (known) return known;
+  const looked = readFile(filePath(workspaceId, sha256, 'original'))
+    .then(maskInside)
+    .then((mask) => mask !== null);
+  looked.catch(() => cutPhotos.delete(sha256));
+  cutPhotos.set(sha256, looked);
+  return looked;
+}
+
+/** У сцену стає лише річ без тла: інакше разом із нею туди потрапив би шматок чужого місця. */
+async function thingProblems(
+  workspaceId: string,
+  { shots: frames }: Script,
+  photos: Map<string, string>,
+): Promise<string[]> {
+  const found: string[] = [];
+  for (const [index, { make }] of frames.entries()) {
+    const label = make.way === 'comfy' ? make.thing?.photo : undefined;
+    const sha256 = label && photos.get(label);
+    if (sha256 && !(await isCut(workspaceId, sha256))) {
+      found.push(`кадр ${index + 1}: фото «${label}» з тлом, а в сцену стає лише річ без тла`);
+    }
+  }
+  return found;
+}
+
+type SaveOptions = {
+  author: ScriptRow['author'];
+  /** На скільки попередніх сценаріїв цей не має бути схожий. */
+  beside?: number;
+  /** Чи можна лишити кадри, які треба зняти телефоном. */
+  phone?: boolean;
+};
 
 /**
  * Зберігає сценарій, якщо він проходить перевірку. Інакше повертає, що виправити: той, хто його
- * писав, виправляє й надсилає ще раз. `beside`: на скільки попередніх він не має бути схожий.
+ * писав, виправляє й надсилає ще раз.
  */
 export async function saveScript(
   workspaceId: string,
   productId: string,
   words: Script,
-  { author, beside = 0 }: { author: ScriptRow['author']; beside?: number },
+  { author, beside = 0, phone = true }: SaveOptions,
 ): Promise<string[]> {
   const board = await listAds(workspaceId);
   return inWorkspace(workspaceId, async (tx) => {
@@ -206,8 +243,11 @@ export async function saveScript(
       .where(eq(scripts.productId, productId))
       .orderBy(desc(scripts.createdAt))
       .limit(beside);
+    const more = await photosFor(tx, productId);
     const problems = [
-      ...problemsOf(words, groundsOf(product, await photosFor(tx, productId), board)),
+      ...problemsOf(words, groundsOf(product, more, board)),
+      ...(await thingProblems(workspaceId, words, photosOf(product, more))),
+      ...(phone ? [] : problemsWithoutPhone(words)),
       ...problemsBeside(
         words,
         before.map((script) => script.words),
@@ -259,11 +299,11 @@ export async function judgeScript(
 }
 
 export type ScriptChanges = {
-  shot?: { index: number; text: ScriptShot['text'] };
+  shot?: { index: number } & Partial<Pick<ScriptShot, 'text' | 'voice'>>;
   ad?: Script['ad'];
 };
 
-/** Міняє слова: напис одного кадру або текст оголошення. */
+/** Міняє слова: напис чи репліку одного кадру або текст оголошення. */
 export async function updateScript(workspaceId: string, id: string, { shot, ad }: ScriptChanges) {
   await inWorkspace(workspaceId, async (tx) => {
     const { words } = await scriptOf(tx, id);
@@ -272,7 +312,8 @@ export async function updateScript(workspaceId: string, id: string, { shot, ad }
     if (shot) {
       const target = next.shots[shot.index];
       if (!target) throw new UserError('Такого кадру в сценарії немає.');
-      target.text = shot.text;
+      if (shot.text !== undefined) target.text = shot.text;
+      if (shot.voice !== undefined) target.voice = shot.voice;
     }
     await tx.update(scripts).set({ words: next }).where(eq(scripts.id, id));
   });
@@ -298,19 +339,23 @@ const ideaFrom = ({ words }: ScriptRow, product: Product): IdeaInput => ({
   why: `${words.why} Перевіряємо: ${words.test}`,
 });
 
-const sceneDraft = (
+function sceneDraft(
   { id, productId, ideaId }: Pick<ScriptRow, 'id' | 'productId' | 'ideaId'>,
   scriptShot: number,
   { make }: ScriptShot,
-): Draft[] =>
-  make.way === 'comfy'
-    ? [
-        {
-          ...{ kind: 'scene', format: '4x5', recipe: { scene: make.scene } },
-          ...{ productId, ideaId, scriptId: id, scriptShot },
-        },
-      ]
-    : [];
+  photos: Map<string, string>,
+): Draft[] {
+  if (make.way !== 'comfy') return [];
+  const { scene, thing } = make;
+  const sha256 = thing && photos.get(thing.photo);
+  if (thing && !sha256) throw new UserError(`Фото «${thing.photo}» у товару немає.`);
+  return [
+    {
+      ...{ kind: 'scene', format: '9x16', productId, ideaId, scriptId: id, scriptShot },
+      recipe: { scene, ...(thing && sha256 && { thing: { sha256, phrase: thing.phrase } }) },
+    },
+  ];
+}
 
 function requireCutout({ cutoutSha256, phrase }: Product) {
   if (!cutoutSha256) throw new UserError('Спершу виріж тло товару: без цього ComfyUI не почне.');
@@ -330,11 +375,12 @@ export async function launchScript(workspaceId: string, id: string, batch: strin
     const open = await openFor(tx, id);
     // Той самий натиск, надісланий удруге: робота за ним уже йде.
     if (open.some(({ key }) => key.startsWith(batch))) return;
-    if (open.length > 0) throw new UserError('Цей ролик уже робиться.');
+    if (open.some(({ kind }) => kind === 'film')) throw new UserError('Цей ролик уже робиться.');
+    // Кадри, які вже перемальовуються: ролик їх зачекає.
+    const drawing = new Set(open.map(({ scriptShot }) => scriptShot));
     const product = await productOf(tx, productId);
     const more = await photosFor(tx, productId);
-    const [problem] = problemsOf(words, groundsOf(product, more, board));
-    if (problem) throw new UserError(`Спершу виправ сценарій: ${problem}.`);
+    requireClean(words, groundsOf(product, more, board));
 
     const adNos = words.evidence.map(({ ad }) => ad);
     const ideaId =
@@ -354,14 +400,20 @@ export async function launchScript(workspaceId: string, id: string, batch: strin
       .delete(shots)
       .where(and(eq(shots.scriptId, id), inArray(shots.status, ['failed', 'unknown'])));
     const ready = (await filesOf(tx, [id])).get(id);
-    const scenes = engineOf()
-      ? words.shots.flatMap((shot, index) =>
-          ready?.has(index) ? [] : sceneDraft({ id, productId, ideaId }, index, shot),
-        )
-      : [];
-    if (scenes.length > 0) requireCutout(product);
+    const photos = photosOf(product, more);
+    const frames: Draft[] = [];
+    for (const [index, shot] of engineOf() ? words.shots.entries() : []) {
+      if (drawing.has(index)) continue;
+      const file = ready?.get(index);
+      if (!file) frames.push(...sceneDraft({ id, productId, ideaId }, index, shot, photos));
+      // Картинка вже є, а ожити не встигла: ролик зупинили або модель помилилася.
+      else if (shot.make.way === 'comfy' && isStill(file)) {
+        frames.push(await clipDraft(tx, id, index));
+      }
+    }
+    if (frames.length > 0) requireCutout(product);
     await place(tx, workspaceId, batch, [
-      ...scenes,
+      ...frames,
       {
         ...{ kind: 'film', format: '9x16', key: `${batch}:film` },
         ...{ productId, ideaId, scriptId: id },
@@ -377,19 +429,54 @@ const openFor = async (tx: Tx, scriptId: string) =>
     isOpen(status),
   );
 
+/** Рух до вже намальованої картинки: місце навколо товару лишається тим самим. */
+async function clipDraft(tx: Tx, id: string, scriptShot: number): Promise<Draft> {
+  const [picture] = await tx
+    .select()
+    .from(shots)
+    .where(
+      and(
+        ...[eq(shots.scriptId, id), eq(shots.scriptShot, scriptShot)],
+        ...[inArray(shots.kind, ['scene', 'tall']), eq(shots.format, '9x16')],
+        eq(shots.status, 'done'),
+      ),
+    )
+    .orderBy(desc(shots.createdAt))
+    .limit(1);
+  if (!picture) throw new UserError('Картинки цього кадру ще немає: спершу намалюй його.');
+  const { productId, ideaId, recipe, format } = picture;
+  return {
+    ...{ kind: 'clip', format, productId, ideaId, scriptId: id, scriptShot },
+    ...{ parentId: picture.id, recipe: { ...recipe, camera: 'still' } },
+  };
+}
+
+/** Що переробити: кадр від самого місця чи лише його рух. */
+export const REDRAWS = ['scene', 'clip'] as const;
+export type Redraw = (typeof REDRAWS)[number];
+
 /** Малює кадр заново. Доки нового немає, у ролику лишається попередній. */
-export async function redrawFrame(workspaceId: string, id: string, index: number, batch: string) {
+export async function redrawFrame(
+  workspaceId: string,
+  id: string,
+  index: number,
+  batch: string,
+  from: Redraw = 'scene',
+) {
   requireEngine();
   await inWorkspace(workspaceId, async (tx) => {
     const script = await scriptOf(tx, id);
     const shot = script.words.shots[index];
-    const draft = shot ? sceneDraft(script, index, shot) : [];
-    if (draft.length === 0) throw new UserError('Цей кадр малює не ComfyUI.');
+    const product = await productOf(tx, script.productId);
+    const photos = photosOf(product, await photosFor(tx, product.id));
+    const scene = shot ? sceneDraft(script, index, shot, photos) : [];
+    if (scene.length === 0) throw new UserError('Цей кадр малює не ComfyUI.');
     if ((await openFor(tx, id)).some(({ scriptShot }) => scriptShot === index)) {
       throw new UserError('Цей кадр уже малюється.');
     }
-    requireCutout(await productOf(tx, script.productId));
-    await place(tx, workspaceId, batch, draft);
+    requireCutout(product);
+    const drafts = from === 'clip' ? [await clipDraft(tx, id, index)] : scene;
+    await place(tx, workspaceId, batch, drafts);
   });
   wakeStudio(workspaceId);
 }
@@ -491,7 +578,7 @@ export async function deleteProductPhoto(workspaceId: string, id: string) {
     const user = rows.find(
       ({ verdict, words }) =>
         verdict !== 'rejected' &&
-        words.shots.some(({ make }) => 'photos' in make && make.photos.includes(photo.label)),
+        words.shots.some((shot) => photosNeeded(shot).includes(photo.label)),
     );
     if (user) {
       throw new UserError(`Це фото є в сценарії «${user.words.title}». Спершу відхили його.`);

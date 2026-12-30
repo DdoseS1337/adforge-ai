@@ -320,7 +320,8 @@ export async function orderTall(
 ) {
   await orderNext(workspaceId, order, (parent) => {
     if (parent.format !== '4x5') throw new UserError('До 9:16 домальовуємо лише картинку 4:5.');
-    return { kind: 'tall', format: '9x16', recipe: { scene: parent.recipe.scene } };
+    const { scene, thing } = parent.recipe;
+    return { kind: 'tall', format: '9x16', recipe: { scene, thing } };
   });
 }
 
@@ -334,7 +335,7 @@ export async function orderClip(
     if (!format || !CLIP_SIZES[format]) {
       throw new UserError('Ролик робимо з картинки 4:5 або 9:16.');
     }
-    return { kind: 'clip', format, recipe: { scene: recipe.scene, camera } };
+    return { kind: 'clip', format, recipe: { scene: recipe.scene, thing: recipe.thing, camera } };
   });
 }
 
@@ -369,7 +370,7 @@ async function composeAd(workspaceId: string, parentId: string, text: AdText) {
   const original = (sha256: string) => readFile(filePath(workspaceId, sha256, 'original'));
   const [file, cutout] = await Promise.all([
     original(parent.sha256),
-    original(product.cutoutSha256),
+    original(parent.recipe.thing?.sha256 ?? product.cutoutSha256),
   ]);
   const backdrops =
     parent.kind === 'clip' ? await framesOf(file, format) : [await readBackdrop(file)];
@@ -407,7 +408,7 @@ export async function saveAd(
   if (isClip) await storeCover(workspaceId, sha256, image);
   return inWorkspace(workspaceId, async (tx) => {
     const { productId, ideaId, id: parentId, format, width, height } = parent;
-    const { scene, camera } = parent.recipe;
+    const { scene, thing, camera } = parent.recipe;
     const key = `${order.batch}:0`;
     await tx
       .insert(shots)
@@ -418,7 +419,7 @@ export async function saveAd(
         ideaId,
         parentId,
         format,
-        recipe: { scene, camera, text: order.text },
+        recipe: { scene, thing, camera, text: order.text },
         seed: 0,
         key,
         status: 'done',

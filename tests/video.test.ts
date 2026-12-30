@@ -25,7 +25,7 @@ beforeAll(async () => {
     .composite([{ input: placed.data, raw: { ...scene, channels: 4 } }])
     .png()
     .toBuffer();
-  held = await holdProduct(picture, '4x5', placed);
+  held = await holdProduct(picture, placed);
   clip = await makeClip(picture, { width: 720, height: 896 });
 });
 

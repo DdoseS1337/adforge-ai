@@ -47,7 +47,7 @@ import { createIdea, listIdeas } from './ideas';
 import { imageForModel, type StoredFile, storeUpload } from './media';
 import { analyzePrompt, ideasPrompt } from './prompts';
 import type { AdAccount, Crm, Workspace } from './schema';
-import { type ProductBrief, readBrief, saveScript } from './scripts';
+import { isCut, type ProductBrief, readBrief, saveScript } from './scripts';
 import { readAdImage } from './site';
 import { listProducts, type ProductCard } from './studio';
 import { listWorkspaces } from './workspaces';
@@ -166,7 +166,12 @@ async function resolveProduct(workspaceId: string, wanted: string): Promise<Prod
 }
 
 /** Усе, з чого пишуть сценарій: слова про товар, правила категорії й те, що вже пробували. */
-function productReport(product: ProductCard, { photos, scripts }: ProductBrief): string {
+function productReport(
+  product: ProductCard,
+  { photos, scripts }: ProductBrief,
+  /** Підписи фото без тла. */
+  cut: string[],
+): string {
   const { label, warning, never } = rulesOf(product.rules);
   const verdictOf = ({ verdict, reason }: ProductBrief['scripts'][number]) =>
     verdict === 'chosen'
@@ -180,6 +185,7 @@ function productReport(product: ProductCard, { photos, scripts }: ProductBrief):
     `Категорія: ${label}.${warning ? ` Попередження «${warning.text}» код додає сам.` : ''}`,
     never.length > 0 && `Чого не можна:\n${never.map((rule) => `- ${rule}`).join('\n')}`,
     `Підписи фото: ${[MAIN_PHOTO, ...photos.map((photo) => photo.label)].join(', ')}.`,
+    cut.length > 0 && `Без тла, тож можуть стояти в сцені comfy (thing): ${cut.join(', ')}.`,
     engineOf()
       ? 'ComfyUI підключено: кадри comfy намалюються одразу.'
       : 'ComfyUI не підключено: замість кадрів comfy поки стоятиме ескіз.',
@@ -639,6 +645,10 @@ export function createMcpServer(): McpServer {
       }
       const product = await resolveProduct(workspace.id, wanted);
       const brief = await readBrief(workspace.id, product.id);
+      const cut: string[] = [];
+      for (const { label, sha256 } of brief.photos) {
+        if (await isCut(workspace.id, sha256)) cut.push(label);
+      }
       const pictures = [
         { label: MAIN_PHOTO, sha256: product.photoSha256, side: 1000 },
         ...brief.photos.map((photo) => ({ ...photo, side: 400 })),
@@ -650,7 +660,10 @@ export function createMcpServer(): McpServer {
         ]),
       );
       return {
-        content: [{ type: 'text' as const, text: productReport(product, brief) }, ...shown.flat()],
+        content: [
+          { type: 'text' as const, text: productReport(product, brief, cut) },
+          ...shown.flat(),
+        ],
       };
     },
   );
@@ -677,6 +690,7 @@ export function createMcpServer(): McpServer {
         author: 'claude',
         // Сценарії, про які попросили кнопкою, мають бути різні. У розмові це вирішує людина.
         beside: run?.done ?? 0,
+        phone: run?.scripts?.phone,
       });
       if (problems.length === 0) {
         if (run) run.done += 1;

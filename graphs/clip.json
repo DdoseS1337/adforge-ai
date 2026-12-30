@@ -186,7 +186,7 @@
       "scheduler": "simple",
       "positive": ["17", 0],
       "negative": ["17", 1],
-      "latent_image": ["17", 2],
+      "latent_image": ["29", 0],
       "start_at_step": 0,
       "end_at_step": 2,
       "return_with_leftover_noise": "enable"
@@ -207,7 +207,7 @@
       "scheduler": "simple",
       "positive": ["17", 0],
       "negative": ["17", 1],
-      "latent_image": ["18", 0],
+      "latent_image": ["31", 0],
       "start_at_step": 2,
       "end_at_step": 10000,
       "return_with_leftover_noise": "disable"
@@ -243,7 +243,7 @@
       "x": 0,
       "y": 0,
       "resize_source": false,
-      "mask": ["21", 0]
+      "mask": ["33", 0]
     },
     "_meta": {
       "title": "Справжні пікселі в кожному кадрі"
@@ -269,6 +269,97 @@
     },
     "_meta": {
       "title": "result"
+    }
+  },
+  "25": {
+    "class_type": "RepeatImageBatch",
+    "inputs": {
+      "image": ["14", 0],
+      "amount": 81
+    },
+    "_meta": {
+      "title": "Та сама картинка в кожному кадрі"
+    }
+  },
+  "26": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": ["25", 0],
+      "vae": ["13", 0]
+    },
+    "_meta": {
+      "title": "Нерухомий ролик"
+    }
+  },
+  "27": {
+    "class_type": "GrowMask",
+    "inputs": {
+      "mask": ["32", 0],
+      "expand": 8,
+      "tapered_corners": true
+    },
+    "_meta": {
+      "title": "Товар і вузька смужка довкола"
+    }
+  },
+  "28": {
+    "class_type": "InvertMask",
+    "inputs": {
+      "mask": ["27", 0]
+    },
+    "_meta": {
+      "title": "Де модель малює рух"
+    }
+  },
+  "29": {
+    "class_type": "SetLatentNoiseMask",
+    "inputs": {
+      "samples": ["26", 0],
+      "mask": ["28", 0]
+    },
+    "_meta": {
+      "title": "Товар стоїть на місці"
+    }
+  },
+  "30": {
+    "class_type": "SolidMask",
+    "inputs": {
+      "value": 1,
+      "width": ["4", 0],
+      "height": ["5", 0]
+    },
+    "_meta": {
+      "title": "Увесь кадр"
+    }
+  },
+  "31": {
+    "class_type": "SetLatentNoiseMask",
+    "inputs": {
+      "samples": ["18", 0],
+      "mask": ["30", 0]
+    },
+    "_meta": {
+      "title": "Деталі скрізь однакові"
+    }
+  },
+  "32": {
+    "class_type": "ThresholdMask",
+    "inputs": {
+      "mask": ["21", 0],
+      "value": 0.1
+    },
+    "_meta": {
+      "title": "Товар разом із просвітами"
+    }
+  },
+  "33": {
+    "class_type": "ThresholdMask",
+    "inputs": {
+      "mask": ["21", 0],
+      "value": 0.5
+    },
+    "_meta": {
+      "title": "Лише сам товар"
     }
   }
 }

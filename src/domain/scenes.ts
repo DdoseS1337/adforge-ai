@@ -1,4 +1,4 @@
-import type { Camera, Scene } from './studio';
+import type { Camera, Format, Scene } from './studio';
 
 /**
  * Готові сцени й описи для моделі. Слова саме ті, на яких пройшла проба: з ними 20 картинок
@@ -64,14 +64,31 @@ export type SceneKey = keyof typeof SCENES;
 
 export const isSceneKey = (key: string): key is SceneKey => Object.hasOwn(SCENES, key);
 
-/** Поставити товар у сцену. Товар модель бачить, але його пікселів не чіпає. */
-export const scenePrompt = (product: string, scene: Scene) =>
+/**
+ * Поставити товар у сцену. Товар модель бачить, але його пікселів не чіпає. У 9:16 місця згори й
+ * знизу багато, тож кажемо, що там: інакше модель заповнює його чим доведеться.
+ */
+export const scenePrompt = (product: string, scene: Scene, format: Format) =>
   [
-    `Replace the plain grey studio background with a real place: ${scene.place}.`,
-    `Keep the ${product} exactly as it is: the same position, size, shape, colours and printing.`,
-    `Its base rests directly on ${scene.surface}: the surface begins exactly at the base of the product and fills the frame below it, with a natural soft contact shadow where they touch.`,
-    `Realistic commercial product photograph, ${scene.light}, shallow depth of field, calm empty space in the upper part of the frame.`,
+    ...(scene.view === 'above'
+      ? [
+          `Replace the plain grey studio background with a real surface photographed straight from above: ${scene.surface}. Around it: ${scene.place}.`,
+          `Keep the ${product} exactly as it is: the same position, angle, size, shape, colours and printing.`,
+          `It lies flat on ${scene.surface}, which fills the whole frame, with a natural soft contact shadow close around its edges.`,
+          `Realistic commercial flat lay photograph, the camera points straight down, ${scene.light}, no horizon, no sky.`,
+        ]
+      : [
+          `Replace the plain grey studio background with a real place: ${scene.place}.`,
+          `Keep the ${product} exactly as it is: the same position, size, shape, colours and printing.`,
+          `Its base rests directly on ${scene.surface}: the surface begins exactly at the base of the product and fills the frame below it, with a natural soft contact shadow where they touch.`,
+          `Realistic commercial product photograph, ${scene.light}, shallow depth of field, calm empty space in the upper part of the frame.`,
+        ]),
     'No people, no added text, no other products.',
+    ...(format === '9x16'
+      ? [
+          `In the upper part of the frame: ${scene.above}. In the lower part of the frame: ${scene.below}.`,
+        ]
+      : []),
   ].join(' ');
 
 /** Домалювати верх і низ готової картинки. */
@@ -79,6 +96,7 @@ export const tallPrompt = (scene: Scene) =>
   [
     'Extend this photograph upwards and downwards: replace the plain grey bands at the top and at the bottom with the natural continuation of the same photograph.',
     `Above: ${scene.above}. Below: ${scene.below}.`,
+    ...(scene.view === 'above' ? ['The whole photograph is taken straight from above.'] : []),
     'Keep the middle part of the photograph exactly as it is and continue its light, colours, perspective and blur without a visible seam or frame.',
     'Realistic photograph. No people, no added text, no second product.',
   ].join(' ');
@@ -86,7 +104,9 @@ export const tallPrompt = (scene: Scene) =>
 /** Оживити картинку. */
 export const clipPrompt = (product: string, scene: Scene, camera: Camera) =>
   [
-    `The ${product} stands on ${scene.surface}. Around it: ${scene.place}.`,
+    scene.view === 'above'
+      ? `The ${product} lies flat on ${scene.surface}, seen straight from above. Around it: ${scene.place}.`
+      : `The ${product} stands on ${scene.surface}. Around it: ${scene.place}.`,
     ...(camera === 'still'
       ? [
           scene.motion,

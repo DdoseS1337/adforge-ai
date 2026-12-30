@@ -7,7 +7,7 @@ import { readBrief } from '@/server/scripts';
 import { updateProduct } from '@/server/studio';
 import { ends, uses } from './fake-connectors';
 import { callTool, connect } from './mcp-client';
-import { PRODUCT, sampleScript } from './sample-script';
+import { COMFY, PHONE, PRODUCT, sampleScript, withShots } from './sample-script';
 import { studio } from './studio-kit';
 
 vi.mock('@/server/cli', async (original) => ({
@@ -35,7 +35,7 @@ type Claude = {
 };
 
 /** Простір, у якому Claude щойно попросили написати сценарії. `work` це те, що він робить. */
-async function asked(work: (claude: Claude) => Promise<string>, code = 0) {
+async function asked(work: (claude: Claude) => Promise<string>, { code = 0, phone = true } = {}) {
   const made: Made = await studio();
   const { id, slug, productId } = made;
   await updateProduct(id, productId, { price: PRODUCT.price, about: PRODUCT.about });
@@ -54,8 +54,9 @@ async function asked(work: (claude: Claude) => Promise<string>, code = 0) {
       : { code, output: '', errors: answer };
   });
   const workspace = { id, slug } as Parameters<typeof startJob>[0];
-  const job = await startJob(workspace, 'scripts', 'http://127.0.0.1:3100', productId);
-  expect(job).toMatchObject({ product: productId, total: 3 });
+  const order = { product: productId, phone };
+  const job = await startJob(workspace, 'scripts', 'http://127.0.0.1:3100', order);
+  expect(job).toMatchObject({ scripts: order, total: 3 });
   await expect.poll(() => jobOf(id)?.status).not.toBe('running');
   return { ...made, job: jobOf(id) };
 }
@@ -102,6 +103,25 @@ describe('кнопка «Написати сценарії»', () => {
     ]);
   });
 
+  it('без зйомки телефоном Claude знає про це, а код такого кадру не пропустить', async () => {
+    const answers: string[] = [];
+    await asked(
+      async ({ saves }) => {
+        const { shots: filmed } = withShots({ 1: { make: PHONE } });
+        const { shots: drawn } = withShots({ 1: { make: COMFY } });
+        answers.push(await saves({ shots: filmed }), await saves({ shots: drawn }));
+        return 'Готово.';
+      },
+      { phone: false },
+    );
+    expect(answers).toEqual([
+      expect.stringContaining('- кадр 2: телефоном цього разу не знімаємо'),
+      expect.stringContaining('Збережено'),
+    ]);
+    const [, options] = vi.mocked(runCli).mock.calls[0] ?? [];
+    expect(options?.input).toContain('phone: цього разу ні');
+  });
+
   it('якщо нічого не збережено, показує, що сказав Claude', async () => {
     const { job } = await asked(async () => 'Бракує опису: невідомо, з чого зроблено кружку.');
     expect(job).toMatchObject({
@@ -112,10 +132,13 @@ describe('кнопка «Написати сценарії»', () => {
   });
 
   it('якщо захід обірвався, збережене лишається, і людина знає, скільки готово', async () => {
-    const { id, productId, job } = await asked(async ({ saves }) => {
-      await saves();
-      return 'You have hit your session limit';
-    }, 1);
+    const { id, productId, job } = await asked(
+      async ({ saves }) => {
+        await saves();
+        return 'You have hit your session limit';
+      },
+      { code: 1 },
+    );
     expect(job).toMatchObject({ status: 'done', done: 1 });
     expect(job?.message).toMatch(/^Готово 1 із 3\. Далі не вийшло: /);
     expect((await readBrief(id, productId)).scripts).toHaveLength(1);

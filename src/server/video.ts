@@ -290,30 +290,62 @@ export async function* readFrames(
 }
 
 /** Відео, звук якого чути в ролику, і мить, коли воно починається. */
-export type Voice = { file: string; at: number; seconds: number };
+export type Footage = { file: string; at: number; seconds: number };
+/** Репліка диктора: де запис, коли він звучить, наскільки швидше й гучніше. */
+export type Line = { file: string; at: number; tempo: number; gain: number };
+
+export type FilmSound = {
+  music: Uint8Array;
+  /** Скільки триває музика, а з нею й ролик. */
+  seconds: number;
+  footage: Footage[];
+  lines: Line[];
+};
+
+/** Зводить музику, звук відео й голос. Під словами диктора все інше тихішає саме. */
+function mixing({ seconds: total, footage, lines }: FilmSound): string[] {
+  const placed = (at: number) => `aresample=48000,adelay=${Math.round(at * 1000)}:all=1`;
+  const together = (names: string[]) =>
+    `${names.map((name) => `[${name}]`).join('')}amix=inputs=${names.length}:normalize=0`;
+  // Перші два входи це кадри й музика.
+  const clips = footage.map(
+    ({ at, seconds }, index) =>
+      `[${index + 2}:a]atrim=0:${seconds},asetpts=PTS-STARTPTS,${placed(at)}[clip${index}]`,
+  );
+  const bed = `${together(['1:a', ...clips.map((_, index) => `clip${index}`)])}:duration=first`;
+  if (lines.length === 0) return [...clips, `${bed},${HEADROOM}[sound]`];
+  const words = lines.map(
+    ({ at, tempo, gain }, index) =>
+      `[${index + 2 + footage.length}:a]atempo=${tempo.toFixed(3)},volume=${gain.toFixed(3)},pan=stereo|c0=c0|c1=c0,${placed(at)}[line${index}]`,
+  );
+  return [
+    ...[...clips, `${bed},apad[bed]`, ...words],
+    `${together(words.map((_, index) => `line${index}`))},apad,asplit[said][key]`,
+    '[bed][key]sidechaincompress=threshold=0.02:ratio=3:attack=15:release=300[under]',
+    `${together(['under', 'said'])},atrim=0:${total},${HEADROOM}[sound]`,
+  ];
+}
 
 /** Складає ролик із кадрів, які малюються на ходу, і звуку. */
 export function writeFilm(
   frames: AsyncIterable<Uint8Array>,
-  { format, sound, voices }: { format: Format; sound: Uint8Array; voices: Voice[] },
+  format: Format,
+  sound: FilmSound,
   signal?: AbortSignal,
 ): Promise<Buffer> {
   const { width, height } = FORMATS[format];
+  const { music, footage, lines } = sound;
   return inFolder(async (folder) => {
-    const music = path.join(folder, 'sound.wav');
+    const under = path.join(folder, 'music.wav');
     const to = path.join(folder, 'film.mp4');
-    await writeFile(music, sound);
-    const heard = voices.map(
-      ({ at, seconds }, index) =>
-        `[${index + 2}:a]atrim=0:${seconds},asetpts=PTS-STARTPTS,aresample=48000,adelay=${Math.round(at * 1000)}:all=1[v${index}]`,
-    );
-    const together = `[1:a]${voices.map((_, index) => `[v${index}]`).join('')}amix=inputs=${voices.length + 1}:normalize=0:duration=first,${HEADROOM}[sound]`;
+    await writeFile(under, music);
     const { child, stop, closed } = open(
       [
         ...['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`],
-        ...['-r', String(FPS), '-i', 'pipe:0', '-i', music],
-        ...voices.flatMap(({ file }) => [...READ_MP4, '-i', file]),
-        ...['-filter_complex', [`[0:v]${TO_YUV}[picture]`, ...heard, together].join(';')],
+        ...['-r', String(FPS), '-i', 'pipe:0', '-i', under],
+        ...footage.flatMap(({ file }) => [...READ_MP4, '-i', file]),
+        ...lines.flatMap(({ file }) => [...READ_FILE, 'wav', '-i', file]),
+        ...['-filter_complex', [`[0:v]${TO_YUV}[picture]`, ...mixing(sound)].join(';')],
         ...['-map', '[picture]', '-map', '[sound]', ...WRITE_MP4, ...WRITE_SOUND, to],
       ],
       signal,

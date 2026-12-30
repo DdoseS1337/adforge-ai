@@ -74,7 +74,7 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
   const kitchen = {
     kind: 'scene',
     recipe: { scene: SCENES.kitchen },
-    prompt: scenePrompt(bottle.phrase, SCENES.kitchen),
+    prompt: scenePrompt(bottle.phrase, SCENES.kitchen, '4x5'),
     seconds: 5,
   } as const;
   await put(
@@ -93,7 +93,7 @@ export async function addStudio(workspaceId: string): Promise<boolean> {
   const forest = {
     kind: 'scene',
     recipe: { scene: SCENES.forest },
-    prompt: scenePrompt(mug.phrase, SCENES.forest),
+    prompt: scenePrompt(mug.phrase, SCENES.forest, '4x5'),
     seconds: 5,
   } as const;
   const ideaId = idea

@@ -23,6 +23,7 @@ export const film: typeof makeFilm = async ({ script, files }) => {
     sketches: script.shots.flatMap((shot, index) =>
       isSketch(shot, files[index] ?? null) ? [index] : [],
     ),
+    voice: null,
   };
 };
 /** Збирає, доки не попросять спинитися. */

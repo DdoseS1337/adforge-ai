@@ -47,7 +47,7 @@ describe('сценарій', () => {
     [
       'диктор не встигає',
       inShot(1, { voice: 'раз два три чотири пʼять шість сім вісім девʼять десять' }),
-      'диктор не встигне: 2,9 слова за секунду, а можна 2,6',
+      'диктор не встигне: у репліці 55 знаків, а за 3,5 с можна 42',
     ],
     ['число для диктора цифрами', inShot(1, { voice: 'Влазить 450' }), 'пиши словами'],
     ['напис запізнюється', inShot(1, { textAt: 3.5 }), 'коли кадр уже скінчився'],
@@ -79,6 +79,11 @@ describe('сценарій', () => {
     ['зброя в кадрі', inShot(1, { see: 'Поруч лежить зброя.' }), 'не показуємо: «зброя»'],
   ])('знаходить: %s', (_name, found, message) => {
     expect(found.join('; ')).toContain(message);
+  });
+
+  it('рукавиця з набору це товар, а не рука', () => {
+    expect(inShot(1, { make: COMFY, see: 'Рукавиця лежить на камені.' })).toEqual([]);
+    expect(inShot(1, { make: COMFY, see: 'Руки тримають рукавицю.' })).toHaveLength(1);
   });
 
   it('число з опису можна написати в будь-якому кадрі, як би його не розбили на тисячі', () => {
@@ -186,7 +191,8 @@ describe('підписи', () => {
     }));
     if (!take || !clip || !tall || !scene) throw new Error('Файлів немає');
     expect(bestFile([tall, clip, take])).toBe(clip);
-    expect(bestFile([scene, tall])).toBe(tall);
-    expect(bestFile([scene])).toBeNull();
+    expect(bestFile([scene, clip])).toBe(clip);
+    expect(bestFile([scene, tall])).toBe(scene);
+    expect(bestFile([])).toBeNull();
   });
 });

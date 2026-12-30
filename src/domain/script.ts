@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { type RulesKey, rulesOf } from './rules';
-import { type ShotKind, sceneSchema } from './studio';
+import { phraseSchema, type ShotKind, sceneSchema } from './studio';
 import { TAXONOMY } from './taxonomy';
 
 /**
@@ -82,7 +82,14 @@ export const captionSchema = z
   .max(MAX_LINES, `У кадрі до ${MAX_LINES} рядків напису.`);
 export const voiceSchema = z.string().trim().max(160, 'Репліка задовга: до 160 знаків.');
 
-const photoNames = z.array(z.string().trim().min(1).max(60));
+const photoName = z.string().trim().min(1).max(60);
+const photoNames = z.array(photoName);
+
+/** Фото, яке стає в сцену замість основного: інший бік, вміст, та сама річ без упаковки. */
+const thingSchema = z.object({
+  photo: photoName.describe('Підпис фото без тла'),
+  phrase: phraseSchema.min(3).describe('Що на ньому, англійською, 2-8 слів, без артикля й бренду'),
+});
 
 const waySchema = z.discriminatedUnion('way', [
   z.object({
@@ -92,6 +99,7 @@ const waySchema = z.discriminatedUnion('way', [
   }),
   z.object({
     way: z.literal('comfy'),
+    thing: thingSchema.optional().describe('Яке фото стоїть у сцені. Без цього поля основне'),
     scene: sceneSchema.describe('Місце навколо товару'),
     photos: photoNames.max(2).describe('Фото, які застосунок покладе поверх. Зазвичай порожньо'),
   }),
@@ -156,8 +164,18 @@ export const scriptSchema = z.object({
 export type Script = z.infer<typeof scriptSchema>;
 export type ScriptShot = Script['shots'][number];
 
+/** Підписи всіх фото, без яких кадр не зробити. */
+export const photosNeeded = ({ make }: Pick<ScriptShot, 'make'>): string[] =>
+  make.way === 'phone'
+    ? []
+    : [...(make.way === 'comfy' && make.thing ? [make.thing.photo] : []), ...make.photos];
+
 /** Скільки сценаріїв Claude пише за раз. */
 export const SCRIPTS_AT_ONCE = 3;
+
+/** Для якого товару писати. `phone`: чи готова людина щось для ролика зняти. */
+export const scriptsOrderSchema = z.object({ product: z.uuid(), phone: z.boolean() });
+export type ScriptsOrder = z.infer<typeof scriptsOrderSchema>;
 
 export const SCRIPT_REASONS = {
   hook: 'Не чіпляє',
@@ -189,10 +207,13 @@ export function framesLabel(indexes: number[]): string {
   return numbers.length > 0 ? `Кадри ${numbers.join(', ')} і ${last}` : `Кадр ${last}`;
 }
 
+/** Чи це намальована картинка, яка ще не ожила. */
+export const isStill = ({ kind }: { kind: ShotKind }) => kind === 'scene' || kind === 'tall';
+
 /** Який файл стає на місце кадру: найновіше відео, а доки його немає, намальована картинка. */
 export const bestFile = <T extends { kind: ShotKind }>(newestFirst: T[]): T | null =>
   newestFirst.find(({ kind }) => kind === 'take' || kind === 'clip') ??
-  newestFirst.find(({ kind }) => kind === 'tall') ??
+  newestFirst.find(isStill) ??
   null;
 
 /** Що треба знати про товар і дошку, щоб перевірити сценарій. */

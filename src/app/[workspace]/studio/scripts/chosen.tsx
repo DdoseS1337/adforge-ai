@@ -22,12 +22,15 @@ export function Chosen({
   script,
   rules,
   prices,
+  voiced,
 }: {
   workspace: string;
   script: ScriptCard;
   rules: RulesKey;
   /** null: ComfyUI не підключено. */
   prices: Prices | null;
+  /** Чи підключено голос диктора. */
+  voiced: boolean;
 }) {
   const { run, busy } = useAction();
   const { id, words, film, problems } = script;
@@ -77,7 +80,7 @@ export function Chosen({
               </ul>
             </div>
           )}
-          <Launch workspace={workspace} script={script} prices={prices} />
+          <Launch workspace={workspace} script={script} prices={prices} voiced={voiced} />
         </div>
         {/* На вузькому екрані ролик іде одразу за кнопками, а на широкому стоїть ліворуч. */}
         {made && (
@@ -129,10 +132,59 @@ export function Chosen({
         ))}
       </ol>
 
+      <Narration workspace={workspace} script={script} voiced={voiced} />
       <Shooting workspace={workspace} script={script} prices={prices} />
       {!made && <Words workspace={workspace} script={script} rules={rules} />}
       <Evidence workspace={workspace} script={script} />
     </article>
+  );
+}
+
+/** Слова диктора за кадрами. Тут само виправляють наголос, який голос поставив не там. */
+function Narration({
+  workspace,
+  script: { id, words },
+  voiced,
+}: {
+  workspace: string;
+  script: ScriptCard;
+  voiced: boolean;
+}) {
+  const { run } = useAction();
+  return (
+    <section className="mt-7">
+      <h4 className="font-semibold">Слова диктора</h4>
+      <p className="max-w-2xl text-sm text-muted">
+        {voiced
+          ? 'Їх начитає синтетичний голос. Якщо наголос хибний, постав + перед наголошеною голосною: зам+ок.'
+          : 'Голос не підключено, тож у ролику їх не буде.'}
+      </p>
+      <ol className="mt-3 grid gap-x-6 gap-y-2 @3xl:grid-cols-2">
+        {words.shots.map(({ voice }, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: порядок кадрів у сценарії сталий
+          <li key={index} className="flex items-baseline gap-2.5">
+            <span aria-hidden className="w-3 shrink-0 text-right text-sm text-muted tabular-nums">
+              {index + 1}
+            </span>
+            <EditableText
+              aria-label={`Слова диктора в кадрі ${index + 1}`}
+              rows={1}
+              value={voice}
+              onSave={(line) =>
+                run(() =>
+                  updateScriptAction(workspace, id, {
+                    shot: { index, voice: line.replace(/\s+/g, ' ') },
+                  }),
+                )
+              }
+              maxLength={160}
+              placeholder="Диктор мовчить"
+              className="min-h-0! py-1.5!"
+            />
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 
@@ -147,9 +199,8 @@ function Words({
   rules: RulesKey;
 }) {
   const { run } = useAction();
-  const { ad, shots, why, test } = words;
+  const { ad, why, test } = words;
   const { warning } = rulesOf(rules);
-  const voice = shots.map((shot) => shot.voice).filter(Boolean);
   const update = (changes: Partial<typeof ad>) =>
     run(() => updateScriptAction(workspace, id, { ad: { ...ad, ...changes } }));
 
@@ -195,14 +246,6 @@ function Words({
           <h4 className="font-semibold">Що дізнаємось</h4>
           <p className="mt-1">{test}</p>
         </div>
-        {voice.length > 0 && (
-          <details className="text-sm">
-            <summary className="max-w-max text-muted hover:text-ink">
-              Слова для диктора: у ролику голосу ще немає
-            </summary>
-            <p className="mt-1.5 rounded-md bg-raised px-3 py-2.5">{voice.join(' ')}</p>
-          </details>
-        )}
       </section>
     </div>
   );

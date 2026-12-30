@@ -1,4 +1,5 @@
 import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { listAds } from '../ads';
 import { inWorkspace } from '../db';
 import { UserError } from '../errors';
 import { dropUnused } from '../files';
@@ -37,15 +38,17 @@ export function startFilm(workspaceId: string, open: Shot[]) {
 
 export const stopFilm = (id: string) => films.get(id)?.abort();
 
-async function assemble(workspaceId: string, { id, scriptId, recipe }: Shot, signal: AbortSignal) {
+async function assemble(workspaceId: string, { id, scriptId }: Shot, signal: AbortSignal) {
   if (!(await move(workspaceId, id, ['waiting', 'running'], { status: 'running' }))) return;
   try {
-    const script = recipe.film?.script;
-    if (!scriptId || !script) throw new Error('У ролика немає сценарію');
+    if (!scriptId) throw new Error('У ролика немає сценарію');
     const started = performance.now();
-    const source = await sourceOf(workspaceId, scriptId, script);
-    const { video, cover, sketches } = await makeFilm(source, signal);
-    const file = await storeUpload(workspaceId, signVideo(video, originOf(source)));
+    // Доки ролик чекав на кадри, написи й репліки могли виправити: беремо ті, що є зараз.
+    const source = await sourceOf(workspaceId, scriptId, await listAds(workspaceId));
+    signal.throwIfAborted();
+    const { video, cover, sketches, voice } = await makeFilm(source, signal);
+    const origin = originOf(source, voice);
+    const file = await storeUpload(workspaceId, signVideo(video, origin));
     await storeCover(workspaceId, file.sha256, cover);
     const { sha256, mime, bytes } = file;
     const kept = await move(workspaceId, id, ['running'], {
@@ -54,7 +57,11 @@ async function assemble(workspaceId: string, { id, scriptId, recipe }: Shot, sig
       ...{ sha256, mime, bytes, ...FILM_SIZE },
       seconds: (performance.now() - started) / 1000,
       recipe: {
-        film: { script, files: source.files.map((shot) => shot?.sha256 ?? null), sketches },
+        film: {
+          script: source.script,
+          files: source.files.map((shot) => shot?.sha256 ?? null),
+          ...{ sketches, voice },
+        },
       },
     });
     // Доки файл записувався, ролик могли зупинити.
@@ -89,6 +96,9 @@ async function dropOlder(workspaceId: string, scriptId: string, id: string) {
   return dropped.map(({ sha256 }) => sha256);
 }
 
-/** Телефон і фото справжні, а до кадрів від ComfyUI доклалася модель: у файлі має бути видно. */
-const originOf = ({ files }: FilmSource): Origin =>
-  files.some((file) => file && file.kind !== 'take') ? 'mixed' : 'composed';
+/**
+ * Телефон і фото справжні, а до кадрів від ComfyUI й до голосу диктора доклалася модель: у файлі
+ * це має бути видно.
+ */
+const originOf = ({ files }: FilmSource, voice: string | null): Origin =>
+  voice || files.some((file) => file && file.kind !== 'take') ? 'mixed' : 'composed';

@@ -13,7 +13,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { judgeShotAction, launchScriptAction, stopShotsAction } from '@/app/actions';
 import { framesLabel } from '@/domain/script';
-import { isOpen, type Prices, pathOf, type Quote, quoteAll } from '@/domain/studio';
+import { isOpen, type Prices, pathOf, type Quote, quoteAll, type ShotKind } from '@/domain/studio';
 import { plural } from '@/domain/time';
 import type { ScriptCard, ScriptFilm } from '@/server/scripts';
 import { Button, buttonClass } from '@/ui/controls';
@@ -22,7 +22,7 @@ import { useAction } from '@/ui/use-action';
 import { useOrder } from '@/ui/use-order';
 import { ClipStage } from '../stage';
 import { Reject } from './reject';
-import { lackingIn } from './strip';
+import { drawingIn, lackingIn, stillIn } from './strip';
 
 /** Готовий ролик зі звуком. Прийняти його можна, коли додивилися. */
 export function FilmStage({
@@ -70,16 +70,22 @@ export function FilmStage({
   );
 }
 
-/** Чого ще бракує і скільки коштує це намалювати. */
+/** Чого ще бракує і скільки коштує це намалювати. Те, що вже малюється, оплачено раніше. */
 function plan(script: ScriptCard, prices: Prices | null) {
+  const drawing = drawingIn(script);
   const toFilm = lackingIn(script, 'phone');
-  const toDraw = lackingIn(script, 'comfy');
-  const kinds = prices ? toDraw.flatMap(() => pathOf('scene', true)) : [];
+  const toDraw = lackingIn(script, 'comfy').filter((index) => !drawing.includes(index));
+  const kinds = prices
+    ? [
+        ...toDraw.flatMap(() => pathOf('scene', true)),
+        ...stillIn(script).map((): ShotKind => 'clip'),
+      ]
+    : [];
   const price: Quote =
     prices && kinds.length > 0
       ? quoteAll(prices, kinds)
       : { text: 'Безкоштовно, на цьому компʼютері, до хвилини', fits: true };
-  return { toFilm, toDraw, price, draws: kinds.length > 0 };
+  return { drawing, toFilm, toDraw, price, draws: kinds.length > 0 };
 }
 
 /** Запуск сценарію: від кнопки до готового ролика. */
@@ -87,27 +93,26 @@ export function Launch({
   workspace,
   script,
   prices,
+  voiced,
 }: {
   workspace: string;
   script: ScriptCard;
   prices: Prices | null;
+  /** Чи підключено голос диктора. */
+  voiced: boolean;
 }) {
   const { order, busy } = useOrder();
-  const { id, film, frames, problems } = script;
+  const { id, words, film, problems } = script;
   if (film && isOpen(film.status)) {
-    return (
-      <Building
-        workspace={workspace}
-        scriptId={id}
-        drawing={frames.filter(({ drawing }) => drawing).length}
-      />
-    );
+    return <Building workspace={workspace} scriptId={id} drawing={drawingIn(script).length} />;
   }
 
-  const { toFilm, toDraw, price, draws } = plan(script, prices);
+  const { drawing, toFilm, toDraw, price, draws } = plan(script, prices);
   const made = film?.status === 'done' ? film : null;
+  /** Ролик зібрано ще без диктора, а тепер голос є. */
+  const mute = Boolean(made && voiced && !made.voice && words.shots.some(({ voice }) => voice));
   /** Новий ролик відрізнятиметься від того, що вже є. */
-  const worth = !made || made.stale || draws;
+  const worth = !made || made.stale || draws || mute || drawing.length > 0;
   return (
     <div className="mt-4 grid max-w-2xl gap-3">
       {film && !made && <p className="text-danger">{film.error ?? 'Ролик не зібрався.'}</p>}
@@ -121,10 +126,20 @@ export function Launch({
               onClick={() => order((batch) => launchScriptAction(workspace, id, batch))}
             >
               <Clapperboard aria-hidden />
-              {draws ? 'Намалювати кадри й зібрати ролик' : 'Зібрати ролик'}
+              {draws
+                ? 'Намалювати кадри й зібрати ролик'
+                : mute
+                  ? 'Зібрати з голосом'
+                  : 'Зібрати ролик'}
             </Button>
             <span className="text-sm text-muted">{price.text}</span>
           </div>
+          {drawing.length > 0 && (
+            <p className="text-sm text-muted">
+              {framesLabel(drawing)} ще {drawing.length > 1 ? 'малюються' : 'малюється'}: ролик
+              зачекає.
+            </p>
+          )}
           {toFilm.length > 0 && (
             <p className="text-sm text-muted">
               {framesLabel(toFilm)} ще не знято. Можна зібрати й зараз: там стоятимуть ескізи, і

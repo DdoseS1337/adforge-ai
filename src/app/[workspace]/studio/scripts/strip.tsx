@@ -1,4 +1,11 @@
-import { MAIN_PHOTO, type ScriptShot, secondsLabel, secondsOf, type Way } from '@/domain/script';
+import {
+  isStill,
+  MAIN_PHOTO,
+  type ScriptShot,
+  secondsLabel,
+  secondsOf,
+  type Way,
+} from '@/domain/script';
 import { isOpen } from '@/domain/studio';
 import { plural } from '@/domain/time';
 import type { ScriptCard } from '@/server/scripts';
@@ -10,10 +17,22 @@ export const lackingIn = ({ words, frames }: ScriptCard, way: Way): number[] =>
     make.way === way && !frames[index]?.file ? [index] : [],
   );
 
+/** Кадри, які саме зараз малюються. */
+export const drawingIn = ({ frames }: ScriptCard): number[] =>
+  frames.flatMap(({ drawing }, index) => (drawing ? [index] : []));
+
+/** Кадри, які ComfyUI вже намалював, але ще не оживив. */
+export const stillIn = ({ words, frames }: ScriptCard): number[] =>
+  words.shots.flatMap(({ make }, index) => {
+    const { file, drawing } = frames[index] ?? {};
+    return make.way === 'comfy' && file && isStill(file) && !drawing ? [index] : [];
+  });
+
 /** Що треба, щоб ролик зібрався. */
 function needsOf(script: ScriptCard): string {
   const phone = lackingIn(script, 'phone').length;
-  const comfy = lackingIn(script, 'comfy').length;
+  const comfy = new Set([...lackingIn(script, 'comfy'), ...stillIn(script), ...drawingIn(script)])
+    .size;
   const needs = [
     phone > 0 && `${phone} ${plural(phone, 'кадр', 'кадри', 'кадрів')} треба зняти телефоном`,
     comfy > 0 && `${comfy} ${plural(comfy, 'кадр', 'кадри', 'кадрів')} малює ComfyUI`,

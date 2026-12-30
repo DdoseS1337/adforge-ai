@@ -23,6 +23,7 @@ import {
   isUntouched,
   letGo,
   looksCut,
+  markGaps,
   placeProduct,
   readMask,
   show,
@@ -121,7 +122,12 @@ export async function resumeStudio(workspaceId: string) {
 
 const parents = alias(shots, 'parents');
 
-/** Ролики стоять у кінці: спершу мають домалюватися їхні кадри. */
+/**
+ * Спершу картинки: вони вдесятеро дешевші за відео, і людина раніше бачить, що вийшло. Потім
+ * відео, а в кінці ролики: вони чекають на свої кадри.
+ */
+const TURN = sql`case ${shots.kind} when 'film' then 2 when 'clip' then 1 else 0 end`;
+
 function openTasks(workspaceId: string, limit = 50): Promise<Task[]> {
   return inWorkspace(workspaceId, (tx) =>
     tx
@@ -130,7 +136,7 @@ function openTasks(workspaceId: string, limit = 50): Promise<Task[]> {
       .innerJoin(products, eq(products.id, shots.productId))
       .leftJoin(parents, eq(parents.id, shots.parentId))
       .where(inArray(shots.status, [...OPEN_STATUSES]))
-      .orderBy(asc(sql`${shots.kind} = 'film'`), asc(shots.createdAt), asc(shots.key))
+      .orderBy(asc(TURN), asc(shots.createdAt), asc(shots.key))
       .limit(limit),
   );
 }
@@ -326,13 +332,13 @@ async function finish(workspaceId: string, shot: Shot, measured: number | null, 
     const next = finished && end.status === 'done' && shot.scriptId ? nextOf(shot.kind) : null;
     if (next) {
       const { productId, ideaId, scriptId, scriptShot, recipe, seed } = shot;
-      const { scene } = recipe;
+      const { scene, thing } = recipe;
       await tx.insert(shots).values({
         ...{ workspaceId, productId, ideaId, scriptId, scriptShot, seed },
         parentId: shot.id,
         kind: next,
         format: '9x16',
-        recipe: next === 'clip' ? { scene, camera: 'still' } : { scene },
+        recipe: { scene, thing, camera: 'still' },
         key: newKey(),
       });
     }
@@ -360,13 +366,12 @@ async function canvasOf(task: Task): Promise<Canvas> {
   const { shot, product, parent } = task;
   if (shot.kind === 'tall') return stretchTall(await read(shot.workspaceId, parent?.sha256));
 
-  const cutout = await read(shot.workspaceId, product.cutoutSha256);
-  const format = parent?.format ?? shot.format;
-  const placed = await placeProduct(cutout, format === '1x1' ? '1x1' : '4x5');
+  const cutout = await read(shot.workspaceId, shot.recipe.thing?.sha256 ?? product.cutoutSha256);
+  const format = parent?.format ?? shot.format ?? '4x5';
+  const placed = await placeProduct(cutout, format, shot.recipe.scene?.view);
   if (shot.kind === 'scene') return keepsProduct(task) ? placed : letGo(placed);
 
-  const picture = await read(shot.workspaceId, parent?.sha256);
-  const held = await holdProduct(picture, format ?? '4x5', placed);
+  const held = await holdProduct(await read(shot.workspaceId, parent?.sha256), placed);
   return keepsProduct(task) ? held : letGo(held);
 }
 
@@ -378,17 +383,20 @@ async function orderOf(task: Task): Promise<ComfyOrder> {
     return { graph, image: await sharp(photo).removeAlpha().png().toBuffer(), inputs: {} };
   }
 
-  const { scene, camera = 'still' } = shot.recipe;
+  const { scene, thing, camera = 'still' } = shot.recipe;
   if (!scene || !shot.format) throw new Error('У замовленні немає сцени або формату');
+  const phrase = thing?.phrase ?? product.phrase;
   // Без FFmpeg ролик не доробити: краще дізнатися про це, доки за нього не заплачено.
   if (shot.kind === 'clip') await requireFfmpeg();
-  const image = await toPng(await canvasOf(task));
+  const canvas = await canvasOf(task);
+  const image = await toPng(shot.kind === 'clip' ? markGaps(canvas) : canvas);
   const { seed } = shot;
   if (shot.kind === 'clip') {
     const size = CLIP_SIZES[shot.format];
     if (!size) throw new Error(`Роликів ${shot.format} студія не робить`);
     const [width, height] = size;
-    const prompt = clipPrompt(product.phrase, scene, camera);
+    // Товар і так стоїть на місці, а назва шкодить: модель домальовувала за нею те, чого на фото немає.
+    const prompt = clipPrompt(keepsProduct(task) ? 'product' : phrase, scene, camera);
     return { graph, image, inputs: { prompt, seed, width, height } };
   }
   const [width, height] = SCENE_SIZES[shot.format];
@@ -398,7 +406,7 @@ async function orderOf(task: Task): Promise<ComfyOrder> {
     inputs:
       shot.kind === 'tall'
         ? { prompt: tallPrompt(scene), seed, width, height, margin: 48 }
-        : { prompt: scenePrompt(product.phrase, scene), seed, width, height, margin: 8 },
+        : { prompt: scenePrompt(phrase, scene, shot.format), seed, width, height, margin: 8 },
   };
 }
 
