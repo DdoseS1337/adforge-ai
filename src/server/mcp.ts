@@ -26,6 +26,7 @@ import {
   isRunning,
   type Measure,
   mainMeasure,
+  NOTHING,
   otherGoal,
   reasonOf,
   roughly,
@@ -37,11 +38,12 @@ import { rulesOf } from '@/domain/rules';
 import { MAIN_PHOTO, SCRIPT_REASONS, scriptSchema } from '@/domain/script';
 import { DIMENSIONS, TAXONOMY, valueLabel } from '@/domain/taxonomy';
 import { daysLabel, LONG_RUN_DAYS, today } from '@/domain/time';
+import { OUTCOMES, proposalOf, type Trial, whyOf } from '@/domain/trial';
 import { createAd, getAd, listAds, listMedia, saveAnalysis } from './ads';
 import { addBrand, listBrands } from './brands';
 import { writingFor } from './claude';
 import { engineOf } from './comfy';
-import { listAccounts, loadCreatives } from './creatives';
+import { knownUntil, listAccounts, loadCreatives } from './creatives';
 import { crmOf } from './crm';
 import { createIdea, listIdeas } from './ideas';
 import { imageForModel, type StoredFile, storeUpload } from './media';
@@ -138,7 +140,7 @@ function accountReport(
       .join(' | ');
   });
   return [
-    `Кабінет «${account.name}», дані до ${account.readUntil ?? 'невідомого дня'} включно.`,
+    `Кабінет «${account.name}», дані до ${account.readUntil ? knownUntil(account, crm) : 'невідомого дня'} включно.`,
     main === 'orders'
       ? 'Замовлення з CRM, скасованих серед них немає. Свіжі ще можуть скасувати.'
       : 'Покупки рахує Meta, разом зі скасованими замовленнями.',
@@ -165,10 +167,35 @@ async function resolveProduct(workspaceId: string, wanted: string): Promise<Prod
   );
 }
 
+/** Як ролик показав себе в кабінеті. null: його ще не запускали. */
+function trialLine({ terms, airing, decision }: Trial): string | null {
+  const { totals, by } = decision?.facts ?? {
+    totals: airing?.periods.life ?? NOTHING,
+    by: airing?.by ?? 'orders',
+  };
+  const currency = terms?.currency ?? airing?.currency;
+  if (!currency || totals.impressions === 0) return null;
+  const money = moneyIn(currency);
+  const cost = costOf(totals, by);
+  const proposal = airing && terms && proposalOf(airing, terms);
+  return [
+    `у кабінеті ${money(totals.spend)}, ${soldLabel(totals, by)}${cost === null ? '' : ` по ${money(cost)}`}`,
+    terms ? `готові платити до ${money(terms.target)}` : 'умов тесту не записано',
+    decision
+      ? `висновок людини «${OUTCOMES[decision.outcome]}»`
+      : proposal
+        ? `за правилом «${OUTCOMES[proposal]}», людина ще не підтвердила`
+        : 'висновку ще немає',
+    !decision && airing && terms && whyOf(airing, terms, money),
+  ]
+    .filter(Boolean)
+    .join('; ');
+}
+
 /** Усе, з чого пишуть сценарій: слова про товар, правила категорії й те, що вже пробували. */
 function productReport(
   product: ProductCard,
-  { photos, scripts }: ProductBrief,
+  { photos, scripts }: Pick<ProductBrief, 'photos' | 'scripts'>,
   /** Підписи фото без тла. */
   cut: string[],
 ): string {
@@ -196,7 +223,13 @@ function productReport(
           .map((script) => {
             const { title, idea, hook, angle } = script.words;
             const about = `${valueLabel('hook', hook)}, ${valueLabel('angle', angle)}`;
-            return `- «${title}»: ${idea} | ${about} | ${verdictOf(script)}`;
+            const known = [
+              `«${title}»: ${idea}`,
+              about,
+              verdictOf(script),
+              trialLine(script.trial),
+            ];
+            return `- ${known.filter(Boolean).join(' | ')}`;
           })
           .join('\n')}`,
   ]

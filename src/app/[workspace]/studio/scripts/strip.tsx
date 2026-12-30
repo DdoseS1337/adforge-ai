@@ -8,6 +8,7 @@ import {
 } from '@/domain/script';
 import { isOpen } from '@/domain/studio';
 import { plural } from '@/domain/time';
+import { stageLabel } from '@/domain/trial';
 import type { ScriptCard } from '@/server/scripts';
 import { stillUrl } from '@/ui/urls';
 
@@ -50,8 +51,10 @@ export function Meta({ script }: { script: ScriptCard }) {
   );
 }
 
-/** Що зараз із роликом: одним словом для списку. */
-export function filmState({ film }: ScriptCard): string {
+/** Що зараз із роликом: коротко, для списку. Коли він уже в кабінеті, важливіше, як він там. */
+export function filmState({ film, trial }: ScriptCard): string {
+  const tested = stageLabel(trial);
+  if (tested) return tested;
   if (!film) return 'Ролика ще немає';
   if (isOpen(film.status)) return 'Збирається';
   if (film.status !== 'done') return 'Не зібрався';

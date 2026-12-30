@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { ArrowUpRight } from 'lucide-react';
 import Link from 'next/link';
-import { adCode } from '@/domain/codes';
+import { adCode, ideaCode } from '@/domain/codes';
 import { campaignTag } from '@/domain/labels';
 import { pageLabel } from '@/domain/links';
 import { moneyIn } from '@/domain/money';
@@ -26,10 +26,11 @@ import {
   WEEK,
 } from '@/domain/results';
 import { dateLabel, daysBetween, rangeLabel } from '@/domain/time';
+import type { IdeaRow } from '@/server/ideas';
 import { AdCode } from '@/ui/ad-bits';
 import { buttonClass } from '@/ui/controls';
 import { Block, Panel, type PanelLinks } from '@/ui/panel';
-import { boardUrl } from '@/ui/urls';
+import { boardUrl, ideaUrl, scriptUrl } from '@/ui/urls';
 import { CreativePicture, GroupIcon, Remarks } from './creative-grid';
 import { DaysChart } from './days-chart';
 import { OwnTarget } from './target';
@@ -42,6 +43,7 @@ const tenths = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 1 });
 export function CreativePanel({
   workspace,
   creative,
+  idea,
   by: usualMeasure,
   days,
   target,
@@ -51,6 +53,8 @@ export function CreativePanel({
 }: {
   workspace: string;
   creative: Creative;
+  /** Ідея, код якої стоїть у назві оголошення. */
+  idea: IdeaRow | null;
   /** Чим міряємо весь кабінет. */
   by: Measure;
   days: Day[];
@@ -127,6 +131,17 @@ export function CreativePanel({
         <Remarks creative={creative} by={usualMeasure} target={target} money={money} />
       </div>
 
+      {idea && (
+        <Block title={idea.script ? 'Зроблено за сценарієм' : 'Зроблено за ідеєю'}>
+          <Link
+            href={idea.script ? scriptUrl(workspace, idea.script) : ideaUrl(workspace, idea.no)}
+            className="text-sm text-accent hover:underline"
+          >
+            <span className="code">{ideaCode(idea.no)}</span> {idea.title}
+          </Link>
+        </Block>
+      )}
+
       <Block title="Цифри">
         <table className="w-full text-sm tabular-nums">
           <thead>
@@ -199,12 +214,13 @@ export function CreativePanel({
             workspace={workspace}
             no={card.no}
             value={creative.ownTarget}
-            usual={target}
+            usual={creative.trialTarget ?? target}
             currency={currency}
             by={by}
           />
           <p className="mt-1 text-xs text-muted">
-            Якщо цей товар окупається не так, як решта. Порожнє поле бере загальну ціль.
+            Якщо цей товар окупається не так, як решта. Порожнє поле бере{' '}
+            {creative.trialTarget === null ? 'загальну ціль' : 'ціль, записану перед запуском'}.
           </p>
         </div>
       </Block>

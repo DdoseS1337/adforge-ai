@@ -5,36 +5,44 @@ import { LoaderCircle, Undo2 } from 'lucide-react';
 import { judgeScriptAction, updateScriptAction } from '@/app/actions';
 import { type RulesKey, rulesOf } from '@/domain/rules';
 import { adTextOf, PARTS, secondsLabel } from '@/domain/script';
-import { isOpen, type Prices } from '@/domain/studio';
+import { adName, isOpen, type Prices } from '@/domain/studio';
+import { type Baseline, stageOf } from '@/domain/trial';
 import type { ScriptCard } from '@/server/scripts';
 import { Button } from '@/ui/controls';
 import { CopyButton } from '@/ui/copy-button';
 import { EditableLine, EditableText } from '@/ui/editable';
 import { useAction } from '@/ui/use-action';
+import { TrialBlock } from '../../trial';
 import { Evidence } from './evidence';
-import { FilmStage, Launch } from './film';
+import { FilmStage, isReady, Launch } from './film';
 import { Shooting } from './shooting';
 import { Meta, Still } from './strip';
 
 /** Обраний сценарій: кадри зі словами, запуск і готовий ролик. */
 export function Chosen({
   workspace,
+  product,
   script,
   rules,
+  baselines,
   prices,
   voiced,
 }: {
   workspace: string;
+  /** Назва товару: вона є в назві оголошення. */
+  product: string;
   script: ScriptCard;
   rules: RulesKey;
+  baselines: Baseline[];
   /** null: ComfyUI не підключено. */
   prices: Prices | null;
   /** Чи підключено голос диктора. */
   voiced: boolean;
 }) {
   const { run, busy } = useAction();
-  const { id, words, film, problems } = script;
+  const { id, words, film, problems, ideaNo, trial } = script;
   const made = film?.status === 'done' ? film : null;
+  const ready = film && isReady(film) ? film : null;
 
   return (
     <article
@@ -81,6 +89,19 @@ export function Chosen({
             </div>
           )}
           <Launch workspace={workspace} script={script} prices={prices} voiced={voiced} />
+          {ideaNo !== null && (ready || stageOf(trial) !== 'blank') && (
+            <section className="mt-6 max-w-2xl">
+              <h4 className="mb-2 font-semibold">Тест у кабінеті</h4>
+              <TrialBlock
+                workspace={workspace}
+                ideaNo={ideaNo}
+                trial={trial}
+                baselines={baselines}
+                question={words.test}
+                adName={ready && adName({ ideaNo, product, format: '9x16', id: ready.id })}
+              />
+            </section>
+          )}
         </div>
         {/* На вузькому екрані ролик іде одразу за кнопками, а на широкому стоїть ліворуч. */}
         {made && (

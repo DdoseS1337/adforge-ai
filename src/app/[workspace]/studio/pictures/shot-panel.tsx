@@ -30,7 +30,7 @@ import { Confirm } from '@/ui/confirm';
 import { Button, buttonClass } from '@/ui/controls';
 import { Menu } from '@/ui/menu';
 import { Block, Fact, Panel, type PanelLinks } from '@/ui/panel';
-import { picturesUrl, shotUrl } from '@/ui/urls';
+import { ideaUrl, picturesUrl, shotUrl } from '@/ui/urls';
 import { useAction } from '@/ui/use-action';
 import { useOrder } from '@/ui/use-order';
 import { ClipStage, Compare, PictureStage } from '../stage';
@@ -164,10 +164,7 @@ export function ShotPanel({
         {recipe.camera && <Fact label="Камера">{CAMERAS[recipe.camera].label}</Fact>}
         {shot.idea && (
           <Fact label="Ідея">
-            <Link
-              href={`/${workspace}/ideas?idea=${shot.idea.no}`}
-              className="text-accent hover:underline"
-            >
+            <Link href={ideaUrl(workspace, shot.idea.no)} className="text-accent hover:underline">
               <span className="code">{ideaCode(shot.idea.no)}</span> {shot.idea.title}
             </Link>
           </Fact>

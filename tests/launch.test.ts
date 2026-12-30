@@ -29,7 +29,10 @@ const file = (changes: Partial<LaunchFile> = {}): LaunchFile => ({
   format: '4x5',
   mime: 'image/jpeg',
   product: 'Термокружка',
-  idea: { no: 2, title: 'Замір на балконі', hookText: 'Залили о 8:00.', offer: '', cta: '' },
+  idea: {
+    ...{ no: 2, title: 'Замір на балконі', hookText: 'Залили о 8:00.', offer: '', cta: '' },
+    terms: null,
+  },
   script: null,
   rules: 'none',
   ...changes,
@@ -110,6 +113,23 @@ describe('що лежить в архіві', () => {
     expect(medical).toContain('    Ролик 9:16, 15 с, готовий\r\n');
     expect(medical).toMatch(/Текст: .+ 1 290 грн\. Самолікування .+ з лікарем\.\r\n/);
     expect(medical).toContain('Головний текст: Залили о 8:00.');
+  });
+
+  it('нагадує умови тесту: коли зупинитися, видно й поза застосунком', () => {
+    const { idea } = file();
+    if (!idea) throw new Error('Ідеї немає');
+    const terms = {
+      question: 'Чи продає замір\nкраще за знижку?',
+      ...{ target: 250, budget: 2500, currency: 'UAH' },
+    };
+    const { notes } = launchPlan([file({ idea: { ...idea, terms } })], '2026-12-29');
+    expect(notes.replaceAll('\u00a0', ' ')).toContain(
+      [
+        'Перевіряємо: Чи продає замір краще за знижку?',
+        'Бюджет тесту: 2 500 ₴. Готові платити за замовлення до 250 ₴.',
+        'Вимкнути раніше: якщо після 750 ₴ не буде жодного замовлення.',
+      ].join('\r\n'),
+    );
   });
 
   it('два файли з однаковим хвостом назви не затирають один одного', () => {

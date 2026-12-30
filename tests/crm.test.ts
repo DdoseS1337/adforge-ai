@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { linkAccount, unlinkAccount } from '@/server/account';
 import { jobOf, startJob } from '@/server/claude';
 import { runCli } from '@/server/cli';
-import { listAccounts, loadCreatives, loadDays } from '@/server/creatives';
+import { knownUntil, listAccounts, loadCreatives, loadDays, spentUntil } from '@/server/creatives';
 import { crmOf, linkCrm, unlinkCrm } from '@/server/crm';
+import { inWorkspace } from '@/server/db';
 import { listOtherOrders } from '@/server/orders';
-import type { Workspace } from '@/server/schema';
+import { crms, type Workspace } from '@/server/schema';
 import { ago, answer, cabinet, image, resetCabinet } from './fake-cabinet';
 import { callsIn, replyWith } from './fake-connectors';
 import { newWorkspace } from './helpers';
@@ -179,6 +180,22 @@ describe('Коли щось не прочиталося', () => {
     expect(await files()).toMatchObject([
       { by: 'orders', periods: { week: { spend: 110, orders: 2 } } },
     ]);
+  });
+
+  it('за дні, про які CRM ще мовчить, не рахує й витрат: вони були б без замовлень', async () => {
+    await sync();
+    // Востаннє CRM відповіла два дні тому, а кабінет прочитано й далі.
+    await inWorkspace(workspace.id, (tx) =>
+      tx.update(crms).set({ syncedAt: new Date(`${ago(2)}T12:00:00Z`) }),
+    );
+    const [account] = await accounts();
+    if (!account) throw new Error('Кабінет зник');
+    expect(account.readUntil).toBe(ago(1));
+    expect(knownUntil(account, await crmOf(workspace.id))).toBe(ago(3));
+    expect(await files()).toMatchObject([{ periods: { week: { spend: 20, orders: 2 } } }]);
+    // Дати на картці від CRM не залежать: рекламу бачили й учора.
+    const [file] = await loadCreatives(workspace.id, account, spentUntil(account));
+    expect(file?.ads[0]?.last).toBe(ago(1));
   });
 
   it('помилку в стовпцях називає одразу, без другої спроби', async () => {

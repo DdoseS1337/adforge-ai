@@ -57,6 +57,13 @@
       "when": 1798573210589,
       "tag": "0007_scripts",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798639894498,
+      "tag": "0008_trials",
+      "breakpoints": true
     }
   ]
 }

@@ -12,3 +12,7 @@ export function parseMoney(text: string): number | null {
     text.replace(/\s/g, '').match(/^\D?(\d{1,9})(?:[.,](\d{1,2}))?\D*$/) ?? [];
   return whole === undefined ? null : Number(`${whole}.${cents}`);
 }
+
+/** Та сама сума в полі, де її можна правити: «12,5». */
+export const moneyText = (value: number | null) =>
+  value === null ? '' : String(value).replace('.', ',');

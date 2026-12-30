@@ -40,6 +40,20 @@ export const studioUrl = (
   params: { product?: string | null; script?: string | null } = {},
 ) => withParams(`/${workspace}/studio`, params);
 
+/** Сторінка студії довга, тож адреса веде одразу до заголовка сценарію. */
+export const scriptUrl = (
+  workspace: string,
+  { id, productId }: { id: string; productId: string },
+) => `${studioUrl(workspace, { product: productId, script: id })}#script-${id}`;
+
+export const ideaUrl = (workspace: string, no: number) => `/${workspace}/ideas?idea=${no}`;
+
+/** Результати рекламного кабінету й файл, який у ньому відкрито. */
+export const creativesUrl = (
+  workspace: string,
+  params: { account?: string | null; creative?: number | null } = {},
+) => withParams(`/${workspace}/creatives`, params);
+
 /** Окремі картинки студії: для якого товару й за якою ідеєю малюємо, який файл відкрито. */
 export const picturesUrl = (
   workspace: string,

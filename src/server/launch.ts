@@ -5,7 +5,7 @@ import { launchPlan, NOTES, packName } from '@/domain/launch';
 import { today } from '@/domain/time';
 import { inWorkspace } from './db';
 import { filePath } from './media';
-import { ideas, products, shots, type Workspace } from './schema';
+import { ideas, products, shots, trials, type Workspace } from './schema';
 import { readChunks } from './serve-file';
 
 /** Одна ідея за номером, файли без ідеї або все прийняте. */
@@ -18,10 +18,11 @@ export type PackChoice = number | 'none' | 'all';
 export async function launchPack(workspace: Workspace, choice: PackChoice) {
   const rows = await inWorkspace(workspace.id, (tx) =>
     tx
-      .select({ shot: shots, product: products, idea: ideas })
+      .select({ shot: shots, product: products, idea: ideas, terms: trials })
       .from(shots)
       .innerJoin(products, eq(products.id, shots.productId))
       .leftJoin(ideas, eq(ideas.id, shots.ideaId))
+      .leftJoin(trials, eq(trials.ideaId, ideas.id))
       .where(
         and(
           eq(shots.status, 'done'),
@@ -41,7 +42,7 @@ export async function launchPack(workspace: Workspace, choice: PackChoice) {
         asc(shots.createdAt),
       ),
   );
-  const accepted = rows.map(({ shot, product, idea }) => ({
+  const accepted = rows.map(({ shot, product, idea, terms }) => ({
     id: shot.id,
     text: (shot.kind === 'ad' && shot.recipe.text) || null,
     script: shot.recipe.film?.script ?? null,
@@ -49,7 +50,7 @@ export async function launchPack(workspace: Workspace, choice: PackChoice) {
     format: shot.format ?? ('4x5' as const),
     mime: shot.mime ?? '',
     product: product.name,
-    idea,
+    idea: idea && { ...idea, terms },
     path: filePath(workspace.id, shot.sha256 ?? '', 'original'),
     lastModified: shot.createdAt,
   }));

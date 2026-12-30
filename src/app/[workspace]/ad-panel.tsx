@@ -34,7 +34,7 @@ import { Button, buttonClass, Input, Select } from '@/ui/controls';
 import { EditableLine, EditableText } from '@/ui/editable';
 import { Block, Fact, Panel, type PanelLinks } from '@/ui/panel';
 import { useToast } from '@/ui/toast';
-import { mediaUrl } from '@/ui/urls';
+import { creativesUrl, ideaUrl, mediaUrl } from '@/ui/urls';
 import { useAction } from '@/ui/use-action';
 import { useIntake } from './intake';
 import { Viewer } from './viewer';
@@ -70,7 +70,7 @@ export function AdPanel({
           },
           [ad.no],
         ),
-      (no) => router.push(`/${workspace}/ideas?idea=${no}`),
+      (no) => router.push(ideaUrl(workspace, no)),
     );
 
   return (
@@ -101,7 +101,7 @@ export function AdPanel({
         </Button>
         {accountId ? (
           <Link
-            href={`/${workspace}/creatives?account=${accountId}&creative=${ad.no}`}
+            href={creativesUrl(workspace, { account: accountId, creative: ad.no })}
             className={buttonClass({ compact: true })}
           >
             <ChartNoAxesColumnIncreasing aria-hidden />
@@ -264,7 +264,7 @@ export function AdPanel({
             {ad.ideas.map((idea) => (
               <li key={idea.no}>
                 <Link
-                  href={`/${workspace}/ideas?idea=${idea.no}`}
+                  href={ideaUrl(workspace, idea.no)}
                   className="flex items-baseline gap-2 hover:underline"
                 >
                   <span className="code">{ideaCode(idea.no)}</span>

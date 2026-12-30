@@ -1,10 +1,12 @@
 import type { IdeaInput } from './analysis';
 import { ideaCode } from './codes';
+import { moneyIn } from './money';
 import type { RulesKey } from './rules';
 import { adTextOf, type Script, secondsLabel, secondsOf } from './script';
 import { latin } from './slug';
 import { type AdText, adName, FORMATS, type Format, fileName, isVideo } from './studio';
 import { dateLabel, type IsoDate } from './time';
+import { stopAfter, type Terms } from './trial';
 
 /** Прийнятий файл студії, готовий стати в рекламний кабінет. */
 export type LaunchFile = {
@@ -19,7 +21,11 @@ export type LaunchFile = {
   product: string;
   idea: LaunchIdea | null;
 };
-export type LaunchIdea = Pick<IdeaInput, 'title' | 'hookText' | 'offer' | 'cta'> & { no: number };
+export type LaunchIdea = Pick<IdeaInput, 'title' | 'hookText' | 'offer' | 'cta'> & {
+  no: number;
+  /** Умови тесту. null, якщо їх не записали. */
+  terms: Terms | null;
+};
 
 export const NOTES = 'Тексти й мітки.txt';
 const CLEAN = 'Без тексту';
@@ -99,6 +105,16 @@ function ideaLines(idea: LaunchIdea | null, scripted: boolean): string[] {
   return [
     `${ideaCode(idea.no)} ${idea.title}`,
     ...lines.filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`),
+    ...(idea.terms ? termsLines(idea.terms) : []),
+  ];
+}
+
+function termsLines({ question, target, budget, currency }: Terms): string[] {
+  const money = moneyIn(currency);
+  return [
+    `Перевіряємо: ${question.replace(/\s+/g, ' ')}`,
+    `Бюджет тесту: ${money(budget)}. Готові платити за замовлення до ${money(target)}.`,
+    `Вимкнути раніше: якщо після ${money(stopAfter(target))} не буде жодного замовлення.`,
   ];
 }
 

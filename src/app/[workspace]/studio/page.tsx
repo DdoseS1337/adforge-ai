@@ -8,7 +8,7 @@ import { type ProductBrief, readBrief } from '@/server/scripts';
 import { listProducts } from '@/server/studio';
 import { speakerOf } from '@/server/voice';
 import { buttonClass } from '@/ui/controls';
-import { studioUrl } from '@/ui/urls';
+import { scriptUrl } from '@/ui/urls';
 import { currentWorkspace } from '../workspace';
 import { StudioHeader } from './header';
 import { Chosen } from './scripts/chosen';
@@ -19,7 +19,7 @@ import { WriteScripts } from './scripts/write-scripts';
 
 export const metadata: Metadata = { title: 'Студія' };
 
-const EMPTY: ProductBrief = { photos: [], scripts: [] };
+const EMPTY: ProductBrief = { photos: [], scripts: [], baselines: [] };
 
 /** Сценарії роликів: Claude пише кілька, людина обирає один і тут-таки збирає за ним ролик. */
 export default async function StudioPage({
@@ -35,16 +35,16 @@ export default async function StudioPage({
   const engine = engineOf();
   const prices = engine && budget;
   const product = products.find(({ id }) => id === query.product) ?? products.at(-1) ?? null;
-  const { photos, scripts } = product ? await readBrief(workspace.id, product.id) : EMPTY;
+  const { photos, scripts, baselines } = product
+    ? await readBrief(workspace.id, product.id)
+    : EMPTY;
 
   const chosen = scripts.filter(({ verdict }) => verdict === 'chosen');
   const undecided = scripts.filter(({ verdict }) => !verdict);
   const rejected = scripts.filter(({ verdict }) => verdict === 'rejected');
   const opened = chosen.find(({ id }) => id === query.script) ?? chosen[0] ?? null;
   const others = chosen.filter((script) => script !== opened);
-  /** Сторінка довга, тож адреса веде одразу до заголовка обраного сценарію. */
-  const address = (script: string) =>
-    `${studioUrl(workspace.slug, { product: product?.id, script })}#script-${script}`;
+  const address = (id: string) => scriptUrl(workspace.slug, { id, productId: product?.id ?? '' });
 
   return (
     <main className="@container min-w-0 flex-1 px-4 py-5 md:px-6">
@@ -73,8 +73,10 @@ export default async function StudioPage({
           <Chosen
             key={opened.id}
             workspace={workspace.slug}
+            product={product.name}
             script={opened}
             rules={product.rules}
+            baselines={baselines}
             prices={prices}
             voiced={speakerOf() !== null}
           />

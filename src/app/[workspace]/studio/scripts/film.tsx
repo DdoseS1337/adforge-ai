@@ -161,10 +161,14 @@ export function Launch({
   );
 }
 
+/** Прийнятий ролик, у якому все на місці: такий можна запускати. */
+export const isReady = ({ status, verdict, sketches, stale }: ScriptFilm) =>
+  status === 'done' && verdict === 'accepted' && sketches.length === 0 && !stale;
+
 /** Що далі робити з роликом, який уже зібрано. */
 function Result({
   workspace,
-  script: { ideaNo },
+  script: { ideaNo, trial },
   film: { id, verdict, sketches, stale },
 }: {
   workspace: string;
@@ -183,17 +187,18 @@ function Result({
     );
   }
   if (verdict !== 'accepted') return <p className="font-medium">Ролик готовий, глянь його.</p>;
+  const launched = trial.airing !== null;
   return (
     <div>
       <p className="flex items-center gap-1.5 font-medium">
         <Check aria-hidden className="size-4 text-accent" />
-        Готово до запуску
+        {launched ? 'Уже в кабінеті' : 'Готово до запуску'}
       </p>
       <div className="mt-2.5 flex flex-wrap gap-2">
         <a
           href={shotUrl(workspace, id, 'download')}
           download
-          className={buttonClass({ tone: 'primary' })}
+          className={buttonClass({ tone: trial.terms && !launched ? 'primary' : 'plain' })}
         >
           <Download aria-hidden />
           Завантажити ролик
@@ -207,14 +212,16 @@ function Result({
           <Archive aria-hidden />
           Архів для запуску
         </a>
-        <Button
-          tone="quiet"
-          disabled={busy}
-          onClick={() => run(() => judgeShotAction(workspace, id, { verdict: null }))}
-        >
-          <Undo2 aria-hidden />
-          Передумати
-        </Button>
+        {!launched && (
+          <Button
+            tone="quiet"
+            disabled={busy}
+            onClick={() => run(() => judgeShotAction(workspace, id, { verdict: null }))}
+          >
+            <Undo2 aria-hidden />
+            Передумати
+          </Button>
+        )}
       </div>
     </div>
   );

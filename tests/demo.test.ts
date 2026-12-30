@@ -3,17 +3,20 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { POST } from '@/app/mcp/route';
 import { groupOf, isRunning, otherGoal, tiredness } from '@/domain/results';
 import { addDays, today } from '@/domain/time';
+import { isLate, stageOf } from '@/domain/trial';
 import { createAd, listAds, saveAnalysis, updateAd } from '@/server/ads';
 import { listAccounts, loadCreatives } from '@/server/creatives';
-import { createIdea } from '@/server/ideas';
+import { createIdea, listIdeas } from '@/server/ideas';
 import { listOtherOrders } from '@/server/orders';
 import type { Workspace } from '@/server/schema';
 import { readBrief } from '@/server/scripts';
 import { listProducts, listShots } from '@/server/studio';
+import { loadTrials } from '@/server/trials';
 import { DEMO } from '../demo/demo';
 import { addOrders, addResults } from '../demo/results';
 import { addScripts } from '../demo/scripts';
 import { addStudio } from '../demo/studio';
+import { addTrial } from '../demo/trial';
 import { newWorkspace, sampleIdea } from './helpers';
 
 const ago = (days: number | undefined) => (days === undefined ? null : addDays(today(), -days));
@@ -96,6 +99,17 @@ describe('Вигадані результати в демо', () => {
     expect(text).toMatch(/картинка \| Працює \| Ціна замовлення на \d+ % нижча за ціль\./);
     expect(text).toMatch(/за весь час скасовано \d, за Meta \d+ покуп/);
     expect(text).toMatch(/Не окупились \| .+ \| вимкнено \| кампанія збирала кліки, а не покупки/);
+  });
+
+  it('один із них тестує ідею: умови записано заздалегідь, а висновок чекає на людину', async () => {
+    expect(await addTrial(workspace.id)).toBe(true);
+    expect(await addTrial(workspace.id)).toBe(false);
+    expect(await listIdeas(workspace.id)).toMatchObject([
+      { no: 1, status: 'launched', title: DEMO.trial.idea.title },
+    ]);
+    const trial = (await loadTrials(workspace.id)).trials.get(1);
+    expect(trial?.airing).toMatchObject({ by: 'orders', currency: 'UAH' });
+    expect(trial && [stageOf(trial), isLate(trial)]).toEqual(['proposed', false]);
   });
 });
 

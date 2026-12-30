@@ -13,6 +13,7 @@ import { DEMO } from '../demo/demo';
 import { addOrders, addResults } from '../demo/results';
 import { addScripts } from '../demo/scripts';
 import { addStudio } from '../demo/studio';
+import { addTrial } from '../demo/trial';
 
 /** Наповнює демонстраційний простір. Якщо він уже є, лише додає розділи, яких у ньому бракує. */
 const existing = (await listWorkspaces()).find((workspace) => workspace.isDemo);
@@ -20,6 +21,7 @@ if (existing) {
   const added = [
     (await addResults(existing.id)) && 'результати реклами',
     (await addOrders(existing.id)) && 'замовлення',
+    (await addTrial(existing.id)) && 'тест ідеї',
     (await addStudio(existing.id)) && 'студію',
     (await addScripts(existing.id)) && 'сценарії роликів',
   ].filter(Boolean);
@@ -78,6 +80,7 @@ for (const { sources, status, author, ...idea } of DEMO.ideas.toReversed()) {
 
 await addResults(id);
 await addOrders(id);
+await addTrial(id);
 await addStudio(id);
 await addScripts(id);
 

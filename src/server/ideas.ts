@@ -1,8 +1,8 @@
-import { desc, eq, inArray, sql } from 'drizzle-orm';
+import { desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { IdeaInput, IdeaStatus } from '@/domain/analysis';
 import { inWorkspace, type Tx } from './db';
 import { UserError } from './errors';
-import { ads, type Idea, ideaAds, ideas, media, workspaces } from './schema';
+import { ads, type Idea, ideaAds, ideas, media, scripts, workspaces } from './schema';
 
 export type IdeaSource = {
   id: string;
@@ -10,7 +10,11 @@ export type IdeaSource = {
   cover: { id: string; width: number; height: number } | null;
 };
 
-export type IdeaRow = Omit<Idea, 'workspaceId'> & { sources: IdeaSource[] };
+export type IdeaRow = Omit<Idea, 'workspaceId'> & {
+  sources: IdeaSource[];
+  /** Сценарій, з якого виросла ідея. */
+  script: { id: string; productId: string } | null;
+};
 
 export function listIdeas(workspaceId: string): Promise<IdeaRow[]> {
   return inWorkspace(workspaceId, async (tx) => {
@@ -31,10 +35,16 @@ export function listIdeas(workspaceId: string): Promise<IdeaRow[]> {
       .innerJoin(ideaAds, eq(ideaAds.adId, media.adId))
       .where(inArray(media.kind, ['image', 'frame']))
       .orderBy(media.adId, media.position);
+    const written = await tx
+      .select({ ideaId: scripts.ideaId, id: scripts.id, productId: scripts.productId })
+      .from(scripts)
+      .where(isNotNull(scripts.ideaId));
+    const scriptOf = new Map(written.map(({ ideaId, ...script }) => [ideaId, script]));
     const coverOf = new Map(covers.map((cover) => [cover.adId, cover]));
     const linksOf = Map.groupBy(links, (link) => link.ideaId);
     return rows.map(({ workspaceId: _, ...idea }) => ({
       ...idea,
+      script: scriptOf.get(idea.id) ?? null,
       sources: (linksOf.get(idea.id) ?? []).map(({ adId, no }) => {
         const cover = coverOf.get(adId);
         return {

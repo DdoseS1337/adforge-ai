@@ -21,7 +21,7 @@ import { inParts } from '@/domain/parts';
 import { GONE, isRunning } from '@/domain/results';
 import { addDays, dateLabel, daysBetween, type IsoDate, plural, today } from '@/domain/time';
 import { addFiles, deleteCards, insertAd } from './ads';
-import { loadCreatives } from './creatives';
+import { loadCreatives, spentUntil } from './creatives';
 import { inWorkspace, type Tx } from './db';
 import { deleteFiles, MediaError, storeUpload } from './media';
 import { askAllPages, askMeta, type Question } from './meta';
@@ -330,7 +330,7 @@ async function saveAd(
 
 /** Дати на картці: доки файл крутиться, його видно й сьогодні, а далі до останнього показу. */
 async function updateDates(workspace: Workspace, account: AdAccount) {
-  const files = await loadCreatives(workspace.id, account);
+  const files = await loadCreatives(workspace.id, account, spentUntil(account));
   await inWorkspace(workspace.id, async (tx) => {
     for (const file of files) {
       const days = file.ads.flatMap((ad) => [ad.first, ad.last]).sort();

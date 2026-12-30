@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createIdeaAction, startJobAction } from '@/app/actions';
 import { Button } from '@/ui/controls';
 import { useJob } from '@/ui/pulse';
+import { ideaUrl } from '@/ui/urls';
 import { useAction } from '@/ui/use-action';
 
 export function IdeasHeader({ workspace, canSuggest }: { workspace: string; canSuggest: boolean }) {
@@ -24,7 +25,7 @@ export function IdeasHeader({ workspace, canSuggest }: { workspace: string; canS
           onClick={() =>
             run(
               () => createIdeaAction(workspace, { title: 'Нова ідея' }, []),
-              (no) => router.push(`/${workspace}/ideas?idea=${no}`),
+              (no) => router.push(ideaUrl(workspace, no)),
             )
           }
         >

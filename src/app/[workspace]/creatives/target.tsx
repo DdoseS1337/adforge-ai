@@ -1,6 +1,7 @@
 'use client';
 
 import { setOwnTargetAction, setTargetAction } from '@/app/actions';
+import { moneyText } from '@/domain/money';
 import { type Measure, wordsOf } from '@/domain/results';
 import { Button, Form, Input } from '@/ui/controls';
 import { EditableLine } from '@/ui/editable';
@@ -55,8 +56,6 @@ export function AskTarget({
   );
 }
 
-const shown = (value: number | null) => (value === null ? '' : String(value).replace('.', ','));
-
 export function Target({
   workspace,
   account,
@@ -77,7 +76,7 @@ export function Target({
       <dt className="text-sm text-muted">Ціль за {each}</dt>
       <dd className="flex items-center gap-2 text-sm">
         <EditableLine
-          value={shown(value)}
+          value={moneyText(value)}
           onSave={(text) => run(() => setTargetAction(workspace, account, text))}
           inputMode="decimal"
           autoComplete="off"
@@ -110,9 +109,9 @@ export function OwnTarget({
   return (
     <span className="flex items-center gap-2">
       <EditableLine
-        value={shown(value)}
+        value={moneyText(value)}
         onSave={(text) => run(() => setOwnTargetAction(workspace, no, text))}
-        placeholder={usual === null ? undefined : shown(usual)}
+        placeholder={usual === null ? undefined : moneyText(usual)}
         inputMode="decimal"
         autoComplete="off"
         aria-label="Своя ціль для цього креативу"

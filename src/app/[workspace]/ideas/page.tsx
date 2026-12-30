@@ -4,9 +4,12 @@ import Link from 'next/link';
 import { IDEA_STATUSES, type IdeaStatus } from '@/domain/analysis';
 import { ideaBrief } from '@/domain/brief';
 import { ideaCode } from '@/domain/codes';
+import { BLANK, stageLabel, type Trial } from '@/domain/trial';
 import { listAds } from '@/server/ads';
 import { type IdeaRow, listIdeas } from '@/server/ideas';
+import { loadTrials } from '@/server/trials';
 import { Thumb } from '@/ui/ad-bits';
+import { ideaUrl } from '@/ui/urls';
 import { currentWorkspace } from '../workspace';
 import { IdeaPanel } from './idea-panel';
 import { IdeasHeader } from './ideas-header';
@@ -17,7 +20,11 @@ const GROUPS: Record<IdeaStatus, string> = { ...IDEA_STATUSES, new: 'Нові' }
 
 export default async function Ideas({ params, searchParams }: PageProps<'/[workspace]/ideas'>) {
   const workspace = await currentWorkspace((await params).workspace);
-  const [ideas, ads] = await Promise.all([listIdeas(workspace.id), listAds(workspace.id)]);
+  const [ideas, ads, { trials, baselines }] = await Promise.all([
+    listIdeas(workspace.id),
+    listAds(workspace.id),
+    loadTrials(workspace.id),
+  ]);
   const selected = Number((await searchParams).idea) || null;
   const idea = ideas.find((item) => item.no === selected);
   const analyzed = ads.filter((ad) => ad.analyzed).length;
@@ -49,6 +56,7 @@ export default async function Ideas({ params, searchParams }: PageProps<'/[works
                         key={item.id}
                         workspace={workspace.slug}
                         idea={item}
+                        trial={trials.get(item.no) ?? BLANK}
                         current={item.no === selected}
                       />
                     ))}
@@ -60,7 +68,14 @@ export default async function Ideas({ params, searchParams }: PageProps<'/[works
         )}
       </main>
       {idea && (
-        <IdeaPanel key={idea.no} workspace={workspace.slug} idea={idea} brief={ideaBrief(idea)} />
+        <IdeaPanel
+          key={idea.no}
+          workspace={workspace.slug}
+          idea={idea}
+          trial={trials.get(idea.no) ?? BLANK}
+          baselines={baselines}
+          brief={ideaBrief(idea)}
+        />
       )}
     </div>
   );
@@ -69,16 +84,19 @@ export default async function Ideas({ params, searchParams }: PageProps<'/[works
 function IdeaLine({
   workspace,
   idea,
+  trial,
   current,
 }: {
   workspace: string;
   idea: IdeaRow;
+  trial: Trial;
   current: boolean;
 }) {
+  const tested = stageLabel(trial);
   return (
     <li>
       <Link
-        href={`/${workspace}/ideas?idea=${idea.no}`}
+        href={ideaUrl(workspace, idea.no)}
         scroll={false}
         aria-current={current ? 'true' : undefined}
         className={clsx(
@@ -92,6 +110,7 @@ function IdeaLine({
           <span className="block truncate text-sm text-muted">
             {idea.hookText || idea.why || 'Опиши, що в кадрі'}
           </span>
+          {tested && <span className="block text-sm">{tested}</span>}
         </span>
         <span className="hidden shrink-0 gap-1 sm:flex">
           {idea.sources.slice(0, 3).map((source) => (

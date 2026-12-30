@@ -20,9 +20,11 @@ import {
   WEEK,
   wordsOf,
 } from '@/domain/results';
-import { dateLabel, plural, today } from '@/domain/time';
+import { dateLabel, plural } from '@/domain/time';
+import { ideaNoOf } from '@/domain/trial';
 import { knownUntil, listAccounts, loadCreatives, loadDays } from '@/server/creatives';
 import { crmOf } from '@/server/crm';
+import { listIdeas } from '@/server/ideas';
 import type { AdAccount, Crm } from '@/server/schema';
 import { currentWorkspace } from '../workspace';
 import { AccountSelect } from './account-select';
@@ -63,7 +65,7 @@ export default async function CreativesPage({
   const creatives = await loadCreatives(workspace.id, account);
   const by = mainMeasure(creatives);
   const target = account.targetCost;
-  const until = knownUntil(account);
+  const until = knownUntil(account, crm);
   const money = moneyIn(account.currency);
   const groups = Map.groupBy(
     creatives.filter((creative) => !isAsleep(creative, until)),
@@ -85,6 +87,8 @@ export default async function CreativesPage({
   const order = [...sections.flatMap(({ list }) => list), ...asleep];
   const place = order.findIndex(({ card }) => card.no === Number(query.creative));
   const selected = order[place] ?? null;
+  const code = selected && ideaNoOf(selected);
+  const idea = code ? (await listIdeas(workspace.id)).find(({ no }) => no === code) : null;
   const step = (offset: number) => {
     const next = selected && order[place + offset];
     return next ? address(next.card.no) : null;
@@ -209,8 +213,9 @@ export default async function CreativesPage({
           key={selected.card.no}
           workspace={workspace.slug}
           creative={selected}
+          idea={idea ?? null}
           by={by}
-          days={await loadDays(workspace.id, selected.card.no)}
+          days={(await loadDays(workspace.id, selected.card.no)).filter(({ day }) => day <= until)}
           target={target}
           currency={account.currency}
           crmCurrency={crm?.currency ?? null}
@@ -226,12 +231,12 @@ function noteOf(account: AdAccount, crm: Crm | null): string {
   if (!account.readUntil) {
     return `Кабінет «${account.name}» прочитано не весь. Натисни «Оновити» ще раз.`;
   }
-  const known = `Кабінет «${account.name}», дані до ${dateLabel(account.readUntil)} включно.`;
-  if (!crm || (crm.syncedAt && crm.syncedAt >= account.syncedAt)) return known;
-  // CRM читаємо останньою, тож старша дата означає, що вона не відповіла.
-  return crm.syncedAt
-    ? `${known} Замовлення лишилися від ${dateLabel(today(crm.syncedAt))}: далі CRM не відповіла.`
-    : `${known} Замовлень із CRM ще не прочитано. Натисни «Оновити».`;
+  const until = knownUntil(account, crm);
+  const known = `Кабінет «${account.name}», дані до ${dateLabel(until)} включно.`;
+  if (crm && !crm.syncedAt) return `${known} Замовлень із CRM ще не прочитано. Натисни «Оновити».`;
+  return until < account.readUntil
+    ? `${known} Новіших днів поки немає: CRM ще не віддала за них замовлень.`
+    : known;
 }
 
 function summary(list: Creative[], money: (value: number) => string): string {

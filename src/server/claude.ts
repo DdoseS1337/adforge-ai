@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { awaitsAnalysis } from '@/domain/ad';
 import { closingWords } from '@/domain/answer';
+import { ideaCode } from '@/domain/codes';
 import { inParts } from '@/domain/parts';
 import { SCRIPTS_AT_ONCE, type ScriptsOrder } from '@/domain/script';
 import { plural } from '@/domain/time';
@@ -17,6 +18,7 @@ import { listIdeas } from './ideas';
 import { askLibrary, saveLibrary } from './library';
 import { analyzePrompt, ideasPrompt, scriptsPrompt } from './prompts';
 import type { Workspace } from './schema';
+import { markLaunched } from './trials';
 
 /**
  * Доручає роботу Claude Code: окремий ключ чи підписка не потрібні. Коли він читає чужу рекламу,
@@ -241,6 +243,9 @@ async function sync(workspace: Workspace, job: Job): Promise<string> {
   }
   const crm = await crmOf(workspace.id);
   if (crm) outcomes.push(await attempt(syncOrders(workspace, crm, report)));
+  const launched = await markLaunched(workspace.id);
+  if (launched.length > 0)
+    outcomes.push(`Упізнано за кодом: ${launched.map(ideaCode).join(', ')}.`);
 
   const summary = outcomes.filter(Boolean).join(' ');
   if (failed) throw new Error(summary);

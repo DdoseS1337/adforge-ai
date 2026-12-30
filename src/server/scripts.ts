@@ -14,6 +14,7 @@ import {
 } from '@/domain/script';
 import { problemsBeside, problemsOf, problemsWithoutPhone } from '@/domain/script-check';
 import { isOpen, type ShotStatus } from '@/domain/studio';
+import { type Baseline, BLANK, type Trial } from '@/domain/trial';
 import { findForeign, listAds } from './ads';
 import { cutOut, maskInside, show } from './canvas';
 import { engineOf } from './comfy';
@@ -44,6 +45,7 @@ import {
 } from './schema';
 import { productOf, readPhoto, requireEngine } from './studio';
 import { wakeStudio } from './studio-run';
+import { loadTrials } from './trials';
 import { finishTake, framesOf, requireFfmpeg } from './video';
 
 /**
@@ -86,12 +88,16 @@ export type ScriptCard = Pick<
   evidence: { no: number; takes: string; title: string; cover: AdCard['cover'] }[];
   frames: ScriptFrame[];
   film: ScriptFilm | null;
+  /** Умови, цифри з кабінету й висновок. */
+  trial: Trial;
 };
 
 export type ProductBrief = {
   photos: Pick<ProductPhoto, 'id' | 'label' | 'sha256'>[];
   /** Найновіші перші. */
   scripts: ScriptCard[];
+  /** Із чого почати умови тесту, на кожну валюту. Порожньо: кабінету ще не підключено. */
+  baselines: Baseline[];
 };
 
 /** Чужу рекламу впізнають за заголовком, а в наших він часто лише «Купити». */
@@ -121,6 +127,7 @@ function stillOf(
 export async function readBrief(workspaceId: string, productId: string): Promise<ProductBrief> {
   const board = await listAds(workspaceId);
   const byNumber = new Map(board.map((ad) => [ad.no, ad]));
+  const { trials, baselines } = await loadTrials(workspaceId);
   return inWorkspace(workspaceId, async (tx) => {
     const product = await productOf(tx, productId);
     const more = await photosFor(tx, productId);
@@ -141,8 +148,17 @@ export async function readBrief(workspaceId: string, productId: string): Promise
       : [];
     const grounds = groundsOf(product, more, board);
     const photos = photosOf(product, more);
+    const own = new Set(rows.map(({ ideaNo }) => ideaNo));
+    const before = [...trials].flatMap(([no, { terms }]) => (terms && own.has(no) ? [terms] : []));
     return {
       photos: more.map(({ id, label, sha256 }) => ({ id, label, sha256 })),
+      // Той самий товар зазвичай окупається за тієї самої ціни, що й минулого разу.
+      baselines: baselines.map((baseline) => ({
+        ...baseline,
+        target:
+          before.findLast(({ currency }) => currency === baseline.currency)?.target ??
+          baseline.target,
+      })),
       scripts: rows.map(({ script, ideaNo }) => {
         const { id, words, verdict, reason, author, createdAt } = script;
         const kept = files.get(id);
@@ -167,6 +183,7 @@ export async function readBrief(workspaceId: string, productId: string): Promise
             };
           }),
           film: filmOf(mine.find(({ kind }) => kind === 'film') ?? null, words, now),
+          trial: trials.get(ideaNo ?? 0) ?? BLANK,
         };
       }),
     };

@@ -25,6 +25,7 @@ import {
   tiredness,
   windowsUntil,
 } from '@/domain/results';
+import { generator, poisson } from './chance';
 import { sampleAd } from './helpers';
 
 const totals = (changes: Partial<Totals> = {}): Totals => ({ ...NOTHING, ...changes });
@@ -61,6 +62,7 @@ function creative(life: Totals, changes: Partial<Creative> = {}): Creative {
     kind: 'image',
     coverPending: false,
     ownTarget: null,
+    trialTarget: null,
     ads: [ad({ periods: own })],
     periods: own,
     by: 'purchases',
@@ -438,21 +440,3 @@ describe('Відрізки часу', () => {
     expect(intoSpans([])).toEqual([]);
   });
 });
-
-/** Однакові випадкові числа в кожному запуску: тест не падає через невдалий день. */
-function generator(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
-  };
-}
-
-function poisson(mean: number, random: () => number): number {
-  const limit = Math.exp(-mean);
-  let count = 0;
-  for (let product = random(); product > limit; product *= random()) count += 1;
-  return count;
-}

@@ -24,6 +24,7 @@ import type { Script, ScriptReason } from '@/domain/script';
 import type { Socials } from '@/domain/socials';
 import type { Format, Recipe, RejectReason, Scene, ShotKind, ShotStatus } from '@/domain/studio';
 import type { Dimension } from '@/domain/taxonomy';
+import type { Facts, Outcome } from '@/domain/trial';
 
 /**
  * Кожен рядок належить одному простору. Дочірні таблиці посилаються на батьківські парою
@@ -246,6 +247,38 @@ export const ideaAds = pgTable(
       columns: [t.workspaceId, t.adId],
       foreignColumns: [ads.workspaceId, ads.id],
     }).onDelete('cascade'),
+  ],
+);
+
+/** Тест ідеї в кабінеті: умови записано до запуску, а висновок підтвердила людина. */
+export const trials = pgTable(
+  'trials',
+  {
+    workspaceId: workspaceId(),
+    ideaId: uuid('idea_id').notNull(),
+    question: text('question').notNull(),
+    /** Скільки готові платити за один продаж. */
+    target: money('target').notNull(),
+    /** Скільки витратити на весь тест. */
+    budget: money('budget').notNull(),
+    currency: text('currency').notNull(),
+    /** Коли записано умови. Щойно оголошення побачили люди, вони вже не міняються. */
+    registeredAt: timestamp('registered_at', { withTimezone: true }).notNull().defaultNow(),
+    outcome: text('outcome').$type<Outcome>(),
+    /** Цифри, за якими записано висновок. */
+    facts: jsonb('facts').$type<Facts>(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.ideaId] }),
+    foreignKey({
+      name: 'trials_idea',
+      columns: [t.workspaceId, t.ideaId],
+      foreignColumns: [ideas.workspaceId, ideas.id],
+    }).onDelete('cascade'),
+    check('trials_sums', sql`${t.target} > 0 and ${t.budget} > 0`),
+    check('trials_outcome', sql`${t.outcome} in ('works', 'fails', 'unclear')`),
+    check('trials_decided', sql`num_nulls(${t.outcome}, ${t.facts}, ${t.decidedAt}) in (0, 3)`),
   ],
 );
 

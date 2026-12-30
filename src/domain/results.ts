@@ -180,6 +180,8 @@ const RECENT_STOP_RISK = 0.01;
 const WIN_RISK = 0.2;
 /** Менше продажів не відрізнити успіх від везіння. */
 export const MIN_SOLD = 10;
+/** Після стількох цілей без жодного продажу файл варто зупинити: випадково так не щастить. */
+export const TARGETS_TO_STOP = Math.ceil(-Math.log(STOP_RISK));
 
 export type Verdict = 'stop' | 'works' | 'even' | 'early';
 
@@ -253,6 +255,8 @@ export type Creative = {
   coverPending: boolean;
   /** Своя ціль цього файла. null: діє загальна ціль кабінету. */
   ownTarget: number | null;
+  /** Ціль тесту, для якого файл запустили. Діє, доки файлові не дали своєї. */
+  trialTarget: number | null;
   /** Від найдорожчого до найдешевшого. */
   ads: CreativeAd[];
   periods: Periods;
@@ -260,6 +264,8 @@ export type Creative = {
 };
 
 type Judged = Pick<Creative, 'ads' | 'periods'>;
+/** Усе, на чому тримається висновок. */
+export type Results = Judged & Pick<Creative, 'by' | 'ownTarget' | 'trialTarget'>;
 
 const lifeOf = (creatives: Judged[]) => addUp(creatives.map(({ periods }) => periods.life));
 
@@ -325,7 +331,10 @@ export function blindSpot(creatives: Creative[], money: (value: number) => strin
 const MIN_DISPUTED = 5;
 
 /** Каже, якщо CRM бачить менше половини того, що рахує Meta: комусь із них тут вірити не можна. */
-export function disputeOf({ by, periods: { life } }: Creative): string | null {
+export function disputeOf({
+  by,
+  periods: { life },
+}: Pick<Creative, 'by' | 'periods'>): string | null {
   const seen = life.orders + life.cancelled;
   if (by !== 'orders' || life.purchases < MIN_DISPUTED || seen * 2 >= life.purchases) return null;
   const found =
@@ -368,7 +377,7 @@ export const objectiveLabel = (objective: string) =>
  * На що була налаштована більшість витрат, якщо не на продажі. Тоді Meta шукала не покупців, і
  * погана ціна покупки може бути провиною кампанії, а не файла.
  */
-export function otherGoal(creative: Pick<Creative, 'ads' | 'periods'>): string | null {
+export function otherGoal(creative: Judged): string | null {
   const other = creative.ads.filter((ad) => !SALES.has(ad.objective));
   const spent = addUp(other.map((ad) => ad.periods.life)).spend;
   const first = other[0];
@@ -405,16 +414,17 @@ export const GROUPS = {
 
 export type Group = keyof typeof GROUPS;
 
-const targetOf = (creative: Creative, target: number | null) => creative.ownTarget ?? target;
+const targetOf = ({ ownTarget, trialTarget }: Results, target: number | null) =>
+  ownTarget ?? trialTarget ?? target;
 
 /** Продажі за два відрізки, за якими судимо файл. */
-function salesOf({ by, periods }: Creative) {
+function salesOf({ by, periods }: Results) {
   const sales = (totals: Totals): Sales => ({ spend: totals.spend, sold: totals[by] });
   return { life: sales(periods.life), month: sales(periods.month) };
 }
 
 /** null, поки невідомо, скільки готові платити за продаж. */
-export function groupOf(creative: Creative, target: number | null): Group | null {
+export function groupOf(creative: Results, target: number | null): Group | null {
   const goal = targetOf(creative, target);
   if (goal === null) return null;
   const { life, month } = salesOf(creative);
@@ -426,7 +436,7 @@ export function groupOf(creative: Creative, target: number | null): Group | null
 
 /** Чому файл опинився у своїй групі: одним реченням, із числами. */
 export function reasonOf(
-  creative: Creative,
+  creative: Results,
   target: number | null,
   money: (value: number) => string,
 ): string | null {

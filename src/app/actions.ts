@@ -36,6 +36,7 @@ import {
 } from '@/domain/studio';
 import { isDimension } from '@/domain/taxonomy';
 import { today } from '@/domain/time';
+import { OUTCOMES, type Outcome as TrialOutcome } from '@/domain/trial';
 import { linkAccount, listMetaAccounts, unlinkAccount } from '@/server/account';
 import { createAd, deleteAd, deleteMedia, setTag, updateAd } from '@/server/ads';
 import {
@@ -81,6 +82,7 @@ import {
   stopShots,
   updateProduct,
 } from '@/server/studio';
+import { decideTrial, saveTerms } from '@/server/trials';
 import { createWorkspace, findWorkspace } from '@/server/workspaces';
 
 /** Помилку повертаємо значенням: у робочій збірці текст винятку до браузера не доходить. */
@@ -433,6 +435,47 @@ export async function setOwnTargetAction(slug: string, no: number, text: string)
   return run(slug, (workspace) =>
     setOwnTarget(workspace.id, number.parse(no), moneyFrom(text, 'Ціль')),
   );
+}
+
+const termsInput = z.object({
+  question: z
+    .string()
+    .trim()
+    .min(1, 'Впиши, що перевіряємо.')
+    .max(300, 'Питання задовге: до 300 знаків.'),
+  target: z.string(),
+  budget: z.string(),
+  currency: z.string().length(3),
+});
+
+export async function saveTermsAction(
+  slug: string,
+  ideaNo: number,
+  input: z.input<typeof termsInput>,
+) {
+  return run(slug, async (workspace) => {
+    const { question, currency, ...sums } = termsInput.parse(input);
+    const target = moneyFrom(sums.target, 'Ціна одного продажу');
+    const budget = moneyFrom(sums.budget, 'Бюджет тесту');
+    if (target === null || budget === null) {
+      throw new UserError('Впиши обидві суми: за один продаж і на весь тест.');
+    }
+    await saveTerms(workspace.id, number.parse(ideaNo), { question, target, budget, currency });
+  });
+}
+
+export async function decideTrialAction(
+  slug: string,
+  ideaNo: number,
+  outcome: TrialOutcome | null,
+) {
+  return run(slug, (workspace) => {
+    const decision = z
+      .enum(Object.keys(OUTCOMES) as [TrialOutcome])
+      .nullable()
+      .parse(outcome);
+    return decideTrial(workspace.id, number.parse(ideaNo), decision);
+  });
 }
 
 /** Нуль теж ліміт: студія не малюватиме нічого. */
